@@ -2941,11 +2941,17 @@ input:focus {
   text-align: left !important;
   padding-left: 10px !important;
   padding-right: 10px !important;
+  border-right: 1px solid var(--glass-border);
   box-shadow: 2px 0 6px rgba(0, 0, 0, 0.35);
 }
 
-.annual-heatmap-table thead .heatmap-sticky-col {
+.annual-heatmap-table tbody th.heatmap-sticky-col {
+  background: var(--surface);
+}
+
+.annual-heatmap-table thead th.heatmap-sticky-col {
   z-index: 3;
+  background: #191921;
 }
 
 .heatmap-year-cell {
