@@ -97,6 +97,47 @@ describe('App', () => {
         expect(percentMode).toHaveAttribute('aria-pressed', 'true');
     });
 
+    it('renders AnnualHeatmap in Trend tab and highlights/expands selected snapshot on click', () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: '', picture: '' }));
+        localStorage.setItem('app_language', 'en');
+
+        const twoMonthsAgo = new Date(Date.now() - 65 * 24 * 60 * 60 * 1000);
+        const oldDate = twoMonthsAgo.toISOString().slice(0, 10);
+        const recentDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+        const history = [
+            { id: 1, date: oldDate, totalValue: 100000, currency: 'TWD' },
+            { id: 2, date: recentDate, totalValue: 115000, currency: 'TWD' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((query) => (
+            query.toString().includes('historyService.getHistory') ? history : []
+        ));
+
+        render(<App />);
+        fireEvent.click(screen.getByTestId('tab-trend'));
+
+        expect(screen.getByTestId('annual-heatmap')).toBeInTheDocument();
+
+        // Restrict range to 1W so oldDate is outside filteredHistory initially
+        fireEvent.click(screen.getByRole('button', { name: '1W' }));
+        expect(screen.getByRole('button', { name: '1W' })).toHaveAttribute('aria-pressed', 'true');
+
+        // Click the older month's heatmap cell -> expands range to MAX and highlights snapshot
+        const oldCell = document.querySelector(`[data-heatmap-date="${oldDate}"]`) as HTMLButtonElement;
+        expect(oldCell).not.toBeNull();
+        fireEvent.click(oldCell);
+
+        expect(screen.getByRole('button', { name: 'MAX' })).toHaveAttribute('aria-pressed', 'true');
+        const highlightedRow = document.querySelector(`.history-item-container[data-history-date="${oldDate}"]`);
+        expect(highlightedRow).not.toBeNull();
+        expect(highlightedRow?.getAttribute('data-highlighted')).toBe('true');
+
+        // Clear selection via clear button
+        fireEvent.click(screen.getByTestId('heatmap-clear-selection'));
+        expect(highlightedRow?.getAttribute('data-highlighted')).toBeNull();
+    });
+
     it('should toggle Privacy Mode and mask values', () => {
         localStorage.setItem('google_access_token', 'fake-token');
         const mockAssets = [

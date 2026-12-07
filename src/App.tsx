@@ -43,6 +43,7 @@ import { translations, Language } from "./translations";
 import { PriceChart } from "./components/PriceChart";
 import { historyService } from "./services/history";
 import { TrendChart } from "./components/TrendChart";
+import { AnnualHeatmap } from "./components/AnnualHeatmap";
 
 const failedLogos = new Set<string>();
 
@@ -140,6 +141,7 @@ function App() {
   const [hasInitialRefreshed, setHasInitialRefreshed] = useState(false);
   const [trendMode, setTrendMode] = useState<'value' | 'percent'>('value');
   const [trendRange, setTrendRange] = useState<'1W' | '1M' | '3M' | '1Y' | 'MAX'>('MAX');
+  const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
   const [isEditingNote, setIsEditingNote] = useState<number | null>(null);
   const [noteContent, setNoteContent] = useState('');
   const [isSellModalOpen, setIsSellModalOpen] = useState(false);
@@ -274,6 +276,19 @@ function App() {
     const cutoffDate = new Date(now.getTime() - rangeMs).toISOString().split('T')[0];
     return history.filter(h => h.date >= cutoffDate);
   }, [history, trendRange]);
+
+  const handleSelectHeatmapDate = (date: string | null) => {
+    setSelectedHeatmapDate(date);
+    if (date !== null && trendRange !== 'MAX' && !filteredHistory.some(h => h.date === date)) {
+      setTrendRange('MAX');
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'trend' || !selectedHeatmapDate) return;
+    const el = document.querySelector(`[data-history-date="${selectedHeatmapDate}"]`);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }, [selectedHeatmapDate, activeTab]);
 
   const mergedAssets = useMemo(() => {
     if (!assets) return [];
@@ -1387,18 +1402,53 @@ function App() {
                 hideValues={hideValues}
               />
 
-              {filteredHistory.length > 0 && (
+              <AnnualHeatmap
+                data={history ?? []}
+                language={language}
+                hideValues={hideValues}
+                selectedDate={selectedHeatmapDate}
+                onSelectDate={handleSelectHeatmapDate}
+              />
+
+              {(() => {
+                const baseDisplayedHistory = filteredHistory.slice().reverse().slice(0, 15);
+                const selectedMissingRecord = selectedHeatmapDate && !baseDisplayedHistory.some(h => h.date === selectedHeatmapDate)
+                  ? [...(history ?? [])].reverse().find(h => h.date === selectedHeatmapDate)
+                  : undefined;
+                const displayedHistory = selectedMissingRecord
+                  ? [selectedMissingRecord, ...baseDisplayedHistory]
+                  : baseDisplayedHistory;
+
+                if (displayedHistory.length === 0) return null;
+
+                return (
                   <div className="recent-history-list">
-                    <h3>{t('recentHistory')}</h3>
+                    <div className="recent-history-header">
+                      <h3>{t('recentHistory')}</h3>
+                      {selectedHeatmapDate && (
+                        <div className="heatmap-selection-controls">
+                          <span className="heatmap-selected-badge">{selectedHeatmapDate}</span>
+                          <button
+                            type="button"
+                            className="heatmap-clear-btn"
+                            data-testid="heatmap-clear-selection"
+                            onClick={() => setSelectedHeatmapDate(null)}
+                          >
+                            {t('heatmapClearSelection')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <div className="history-table-header">
                       <span>{t('date')}</span>
                       <span>{t('value')}</span>
                       <span>{t('change')}</span>
                     </div>
-                    {filteredHistory.slice().reverse().slice(0, 15).map((record) => {
+                    {displayedHistory.map((record, idx) => {
                       // Find previous record in full history to calculate change
-                      const fullIndex = history?.findIndex(h => h.id === record.id) ?? -1;
+                      const fullIndex = history?.findIndex(h => (record.id !== undefined ? h.id === record.id : h.date === record.date)) ?? -1;
                       const prevRecord = fullIndex > 0 ? history?.[fullIndex - 1] : null;
+                      const isHighlighted = selectedHeatmapDate === record.date;
 
                       const change = prevRecord?.currency === record.currency
                         ? record.totalValue - prevRecord.totalValue
@@ -1408,7 +1458,12 @@ function App() {
                         : null;
 
                       return (
-                        <div key={record.id} className="history-item-container">
+                        <div
+                          key={record.id ?? `${record.date}-${idx}`}
+                          className={`history-item-container${isHighlighted ? ' highlighted' : ''}`}
+                          data-history-date={record.date}
+                          data-highlighted={isHighlighted ? 'true' : undefined}
+                        >
                           <div className="history-row">
                             <span className="history-date">{record.date}</span>
                             <span className="history-value">{displayValue(record.totalValue, `${record.currency} `)}</span>
@@ -1460,7 +1515,8 @@ function App() {
                       );
                     })}
                   </div>
-              )}
+                );
+              })()}
             </div>
           </section>
         )
