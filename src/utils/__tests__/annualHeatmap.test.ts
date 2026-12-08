@@ -36,6 +36,7 @@ describe('computeAnnualHeatmap', () => {
         if (result.kind !== 'ready') return;
 
         expect(result.currency).toBe('TWD');
+        expect(result.snapshotCount).toBe(1);
         expect(result.rows).toHaveLength(1);
         const row = result.rows[0];
         expect(row.year).toBe('2026');

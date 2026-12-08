@@ -25,7 +25,7 @@ export interface AnnualHeatmapRow {
 export type AnnualHeatmapResult =
     | { kind: 'empty'; rows: [] }
     | { kind: 'unavailable'; reason: 'mixed-currency'; rows: [] }
-    | { kind: 'ready'; currency: string; rows: AnnualHeatmapRow[] };
+    | { kind: 'ready'; currency: string; snapshotCount: number; rows: AnnualHeatmapRow[] };
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -132,7 +132,7 @@ export function computeAnnualHeatmap(history: HistoryRecord[]): AnnualHeatmapRes
         };
     });
 
-    return { kind: 'ready', currency, rows };
+    return { kind: 'ready', currency, snapshotCount: deduped.length, rows };
 }
 
 /**

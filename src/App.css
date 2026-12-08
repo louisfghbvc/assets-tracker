@@ -2895,6 +2895,11 @@ input:focus {
   text-align: center;
 }
 
+.heatmap-status-inline {
+  margin-bottom: 10px;
+  padding: 10px 14px;
+}
+
 .heatmap-scroll-wrap {
   width: 100%;
   overflow-x: auto;

@@ -135,4 +135,22 @@ describe('AnnualHeatmap', () => {
         expect(toggle).toHaveTextContent('綠漲紅跌');
         expect(localStorage.getItem(COLOR_SCHEME_STORAGE_KEY)).toBe('intl');
     });
+
+    it('renders explicit insufficient-history explanation when only one snapshot exists', () => {
+        const data: HistoryRecord[] = [
+            { id: 1, date: '2026-03-15', totalValue: 500000, currency: 'TWD' },
+        ];
+
+        const { rerender } = render(<AnnualHeatmap data={data} language="en" />);
+        expect(screen.getByRole('status')).toHaveTextContent(
+            'At least two saved snapshots on different dates are needed to calculate monthly and annual changes.',
+        );
+        expect(screen.getByTestId('annual-heatmap')).toBeInTheDocument();
+
+        rerender(<AnnualHeatmap data={data} language="zh" />);
+        expect(screen.getByRole('status')).toHaveTextContent(
+            '至少需要兩筆不同日期的歷史快照，才能計算月與年變化。',
+        );
+        expect(screen.getByTestId('annual-heatmap')).toBeInTheDocument();
+    });
 });

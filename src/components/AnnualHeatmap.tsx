@@ -114,6 +114,11 @@ export const AnnualHeatmap: FC<AnnualHeatmapProps> = ({
 
             {matrix.kind === 'ready' && (
                 <>
+                    {matrix.snapshotCount < 2 && (
+                        <div className="heatmap-status heatmap-status-inline" role="status">
+                            {t.heatmapSingleSnapshot}
+                        </div>
+                    )}
                     <div
                         className={`heatmap-scroll-wrap color-scheme-${colorScheme}`}
                         data-testid="annual-heatmap"
