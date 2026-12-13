@@ -4,6 +4,7 @@ import App from '../App';
 
 import { useLiveQuery } from 'dexie-react-hooks';
 import { exchangeService } from '../services/exchange';
+import { priceService } from '../services/price';
 import { db } from '../db/database';
 
 // Mock DB hooks
@@ -36,6 +37,17 @@ vi.mock('../components/TrendChart', () => ({
             data-dates={data.map((record) => record.date).join(',')}
             data-mode={mode}
             data-hidden={hideValues}
+        />
+    ),
+}));
+
+vi.mock('../components/TerminalChart', () => ({
+    TerminalChart: ({ symbol, bars, hideValues }: { symbol: string; bars: unknown[]; hideValues: boolean }) => (
+        <div
+            data-testid="terminal-chart"
+            data-symbol={symbol}
+            data-bars={bars.length}
+            data-hidden={String(hideValues)}
         />
     ),
 }));
@@ -326,5 +338,71 @@ describe('App', () => {
             resolveCount(5);
             await countPromise;
         });
+    });
+
+    it('renders 6 navigation tabs and opens Terminal from asset card with compact header', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('app_language', 'en');
+        const mockAssets = [
+            { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' }
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+            { time: 1795132800, open: 180, high: 188, low: 179, close: 185, volume: 10000 },
+        ]);
+
+        render(<App />);
+
+        expect(screen.getByTestId('tab-assets')).toBeInTheDocument();
+        expect(screen.getByTestId('tab-terminal')).toBeInTheDocument();
+        expect(screen.getByTestId('tab-stats')).toBeInTheDocument();
+        expect(screen.getByTestId('tab-trend')).toBeInTheDocument();
+        expect(screen.getByTestId('tab-performance')).toBeInTheDocument();
+        expect(screen.getByTestId('tab-settings')).toBeInTheDocument();
+
+        // Expand AAPL card and click "Open in Terminal"
+        const assetItem = document.querySelector('.asset-item');
+        expect(assetItem).not.toBeNull();
+        fireEvent.click(assetItem!);
+
+        const openTerminalBtn = screen.getByTestId('open-terminal-AAPL');
+        fireEvent.click(openTerminalBtn);
+
+        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
+        expect(document.querySelector('.balance-section')).toBeNull();
+        expect(screen.getByTestId('privacy-toggle')).toBeInTheDocument();
+    });
+
+    it('opens Terminal directly when clicking asset card unit price and does not open legacy chart modal', () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('app_language', 'en');
+        const mockAssets = [
+            { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' }
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+            { time: 1795132800, open: 180, high: 188, low: 179, close: 185, volume: 10000 },
+        ]);
+
+        render(<App />);
+
+        fireEvent.click(screen.getByTestId('open-terminal-price-AAPL'));
+
+        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
+        expect(document.querySelector('.chart-modal')).toBeNull();
     });
 });

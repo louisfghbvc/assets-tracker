@@ -1,0 +1,177 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    clearTerminalCache,
+    DEFAULT_TERMINAL_PREFS,
+    DEFAULT_WATCHLIST,
+    fetchTerminalCandles,
+    getFetchRangeForTimeframe,
+    getVisibleBarCount,
+    inferTerminalMarket,
+    loadTerminalPreferences,
+    loadWatchlist,
+    normalizeTerminalSymbol,
+    sanitizeCandles,
+    saveTerminalPreferences,
+    saveWatchlist,
+    symbolsMatch,
+    TERMINAL_PREFS_KEY,
+    TERMINAL_WATCHLIST_KEY,
+} from '../terminalData';
+import { priceService } from '../price';
+
+describe('terminalData', () => {
+    beforeEach(() => {
+        clearTerminalCache();
+        localStorage.clear();
+        vi.restoreAllMocks();
+    });
+
+    describe('normalizeTerminalSymbol', () => {
+        it('folds full-width ASCII characters and normalizes index aliases', () => {
+            expect(normalizeTerminalSymbol('　ｔｘｆ ')).toBe('^TWII');
+            expect(normalizeTerminalSymbol('spx')).toBe('^GSPC');
+            expect(normalizeTerminalSymbol('ndx')).toBe('^IXIC');
+            expect(normalizeTerminalSymbol('vix')).toBe('^VIX');
+        });
+
+        it('normalizes Taiwan exchange prefixes while keeping bare numeric codes for probing', () => {
+            expect(normalizeTerminalSymbol('TW:2330')).toBe('2330.TW');
+            expect(normalizeTerminalSymbol('twse : 00631l')).toBe('00631L.TW');
+            expect(normalizeTerminalSymbol('TWO:6488')).toBe('6488.TWO');
+            expect(normalizeTerminalSymbol('otc:3293')).toBe('3293.TWO');
+            expect(normalizeTerminalSymbol('2330')).toBe('2330');
+            expect(normalizeTerminalSymbol('6488')).toBe('6488');
+        });
+
+        it('normalizes crypto pairs and bare tickers to -USD', () => {
+            expect(normalizeTerminalSymbol('BTC-USDT')).toBe('BTC-USD');
+            expect(normalizeTerminalSymbol('eth')).toBe('ETH-USD');
+            expect(normalizeTerminalSymbol('SOL')).toBe('SOL-USD');
+        });
+    });
+
+    describe('symbolsMatch & inferTerminalMarket', () => {
+        it('matches holdings across BTC-USDT / BTC-USD and bare TW / .TW/.TWO suffixes', () => {
+            expect(symbolsMatch('BTC-USDT', 'BTC-USD')).toBe(true);
+            expect(symbolsMatch('btc', 'BTC-USD')).toBe(true);
+            expect(symbolsMatch('2330', '2330.TW')).toBe(true);
+            expect(symbolsMatch('6488', '6488.TWO')).toBe(true);
+            expect(symbolsMatch('2330.TW', '2330.TWO')).toBe(false);
+            expect(symbolsMatch('AAPL', 'NVDA')).toBe(false);
+        });
+
+        it('infers market types cleanly', () => {
+            expect(inferTerminalMarket('^TWII')).toBe('Index');
+            expect(inferTerminalMarket('2330.TW')).toBe('TW');
+            expect(inferTerminalMarket('6488.TWO')).toBe('TW');
+            expect(inferTerminalMarket('2330')).toBe('TW');
+            expect(inferTerminalMarket('BTC-USD')).toBe('Crypto');
+            expect(inferTerminalMarket('NVDA')).toBe('US');
+        });
+    });
+
+    describe('sanitizeCandles & range helpers', () => {
+        it('filters invalid bars, deduplicates same UTC date keeping latest, and sorts ascending', () => {
+            const d1 = Math.floor(Date.UTC(2026, 0, 5) / 1000);
+            const d2 = Math.floor(Date.UTC(2026, 0, 6) / 1000);
+
+            const result = sanitizeCandles([
+                { time: d2, open: 110, high: 115, low: 108, close: 112, volume: 500 },
+                { time: d1, open: 100, high: 102, low: 99, close: 101, volume: 200 },
+                { time: d1 + 3600, open: 100, high: 106, low: 98, close: 105, volume: 350 },
+                { time: d2 + 86400, open: 0, high: 10, low: 10, close: 10, volume: 10 },
+                { time: Number.NaN, open: 10, high: 12, low: 9, close: 11, volume: 10 },
+            ]);
+
+            expect(result).toHaveLength(2);
+            expect(result[0].time).toBe('2026-01-05');
+            expect(result[0].close).toBe(105);
+            expect(result[1].time).toBe('2026-01-06');
+            expect(result[1].close).toBe(112);
+        });
+
+        it('maps timeframes and ranges cleanly', () => {
+            expect(getFetchRangeForTimeframe('1d')).toBe('5y');
+            expect(getFetchRangeForTimeframe('1wk')).toBe('5y');
+            expect(getFetchRangeForTimeframe('1mo')).toBe('max');
+
+            expect(getVisibleBarCount('1d', '3M')).toBe(66);
+            expect(getVisibleBarCount('1wk', '1Y')).toBe(52);
+            expect(getVisibleBarCount('1mo', 'ALL')).toBeNull();
+        });
+    });
+
+    describe('fetchTerminalCandles', () => {
+        it('probes .TW then falls back to .TWO for bare OTC codes like 6488', async () => {
+            const sampleDay = Math.floor(Date.UTC(2026, 10, 20) / 1000);
+            const spy = vi.spyOn(priceService, 'fetchHistory').mockImplementation(async (symbol: string) => {
+                if (symbol === '6488.TW') return [];
+                if (symbol === '6488.TWO') {
+                    return [{ time: sampleDay, open: 380, high: 392, low: 378, close: 388, volume: 1200 }];
+                }
+                return [];
+            });
+
+            const res = await fetchTerminalCandles('6488', '1d');
+            expect(res.resolvedSymbol).toBe('6488.TWO');
+            expect(res.fromCache).toBe(false);
+            expect(res.bars).toHaveLength(1);
+            expect(spy).toHaveBeenCalledWith('6488.TW', '5y', '1d');
+            expect(spy).toHaveBeenCalledWith('6488.TWO', '5y', '1d');
+        });
+
+        it('caches fetched bars within TTL and bypasses cache when forceRefresh is true', async () => {
+            const sampleDay = Math.floor(Date.UTC(2026, 10, 20) / 1000);
+            const spy = vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+                { time: sampleDay, open: 130, high: 138, low: 129, close: 136, volume: 9000 },
+            ]);
+
+            const first = await fetchTerminalCandles('NVDA', '1d');
+            expect(first.fromCache).toBe(false);
+            expect(spy).toHaveBeenCalledTimes(1);
+
+            const second = await fetchTerminalCandles('NVDA', '1d');
+            expect(second.fromCache).toBe(true);
+            expect(second.bars).toHaveLength(1);
+            expect(spy).toHaveBeenCalledTimes(1);
+
+            const refreshed = await fetchTerminalCandles('NVDA', '1d', { forceRefresh: true });
+            expect(refreshed.fromCache).toBe(false);
+            expect(spy).toHaveBeenCalledTimes(2);
+        });
+
+        it('throws a descriptive error when no bars can be retrieved', async () => {
+            vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([]);
+            await expect(fetchTerminalCandles('UNKNOWN_SYM', '1d')).rejects.toThrow(
+                /No historical data found for UNKNOWN_SYM/,
+            );
+        });
+    });
+
+    describe('localStorage persistence', () => {
+        it('persists watchlist and preferences and handles corrupted JSON gracefully', () => {
+            saveWatchlist([{ symbol: 'tsla', name: 'Tesla', market: 'US' }]);
+            expect(loadWatchlist()).toEqual([{ symbol: 'TSLA', name: 'Tesla', market: 'US' }]);
+
+            saveTerminalPreferences({
+                timeframe: '1wk',
+                range: '1Y',
+                scaleMode: 'log',
+                showCostLine: false,
+                lastSymbol: 'nvda',
+            });
+            expect(loadTerminalPreferences()).toEqual({
+                timeframe: '1wk',
+                range: '1Y',
+                scaleMode: 'log',
+                showCostLine: false,
+                lastSymbol: 'NVDA',
+            });
+
+            localStorage.setItem(TERMINAL_WATCHLIST_KEY, '{bad json');
+            localStorage.setItem(TERMINAL_PREFS_KEY, 'not-an-object');
+            expect(loadWatchlist()).toEqual(DEFAULT_WATCHLIST);
+            expect(loadTerminalPreferences()).toEqual(DEFAULT_TERMINAL_PREFS);
+        });
+    });
+});
