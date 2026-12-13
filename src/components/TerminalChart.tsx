@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react';
 import {
     CandlestickSeries,
     ColorType,
@@ -13,6 +13,7 @@ import {
     type IPriceLine,
     type ISeriesApi,
     type ISeriesMarkersPluginApi,
+    type Logical,
     type SeriesMarker,
     type SeriesType,
     type Time,
@@ -33,6 +34,11 @@ import {
     type TerminalIndicatorSettings,
     type TerminalOverlayFlags,
 } from '../utils/terminalIndicators';
+import {
+    calculateLiquidityHunter,
+    calculateSmartMoneyVolume,
+    calculateVolumeProfileAndSR,
+} from '../utils/terminalStructure';
 
 export interface TerminalChartProps {
     symbol: string;
@@ -65,6 +71,9 @@ const MA_COLORS = ['#a78bfa', '#60a5fa', '#f59e0b', '#f472b6'] as const;
 const BB_LINE_COLOR = '#38bdf8';
 const BB_MID_COLOR = '#94a3b8';
 const VWAP_COLOR = '#facc15';
+const LIQ_COLOR = '#c084fc';
+const SR_VP_COLOR = '#2dd4bf';
+const SMV_COLOR = '#00e5a0';
 const SUB_COLORS = ['#a78bfa', '#f59e0b', '#60a5fa'] as const;
 
 function getCandlePalette(colorScheme: MarketColorScheme) {
@@ -227,13 +236,36 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const lastMarkerSigRef = useRef<string>('');
     const updateMarkersFnRef = useRef<() => void>(() => {});
+    const rafSyncRef = useRef<number | null>(null);
 
     const [hoveredTimeKey, setHoveredTimeKey] = useState<string | null>(null);
     const [subPaneTopPx, setSubPaneTopPx] = useState<number | null>(null);
+    const [pane0Dims, setPane0Dims] = useState<{ width: number; height: number } | null>(null);
+    const [overlayTick, setOverlayTick] = useState<number>(0);
 
     const computed = useMemo(
         () => computeAllTerminalIndicators(bars, indicators, volumeDivisor),
         [bars, indicators, volumeDivisor],
+    );
+
+    const liqData = useMemo(
+        () => (indicators.overlays.liq ? calculateLiquidityHunter(bars, indicators.params.swingLen) : null),
+        [bars, indicators.overlays.liq, indicators.params.swingLen],
+    );
+
+    const vpSrData = useMemo(
+        () => (indicators.overlays.srVp ? calculateVolumeProfileAndSR(bars, { swingLen: indicators.params.swingLen }) : null),
+        [bars, indicators.overlays.srVp, indicators.params.swingLen],
+    );
+
+    const smvData = useMemo(
+        () => (indicators.overlays.smv
+            ? calculateSmartMoneyVolume(bars, {
+                zLen: indicators.params.smvZLen,
+                zThreshold: indicators.params.smvZThreshold,
+            })
+            : null),
+        [bars, indicators.overlays.smv, indicators.params.smvZLen, indicators.params.smvZThreshold],
     );
 
     const barIndexByKey = useMemo(() => {
@@ -417,9 +449,28 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         const measurePane0 = () => {
             if (chartRef.current !== chart) return;
             const p0Height = typeof chart.paneSize === 'function' ? chart.paneSize(0)?.height : 0;
+            const tsWidth = typeof chart.timeScale?.().width === 'function' ? chart.timeScale().width() : 0;
+            const fallbackW = containerRef.current?.clientWidth || 370;
+            const fallbackH = Math.round((containerRef.current?.clientHeight || getFallbackChartHeight()) * 0.68);
+            const nextH = p0Height && p0Height > 0 ? Math.round(p0Height) : fallbackH;
+            const nextW = tsWidth && tsWidth > 0 ? Math.round(tsWidth) : Math.max(1, fallbackW - 56);
             if (p0Height && p0Height > 0) {
                 setSubPaneTopPx(Math.round(p0Height));
             }
+            setPane0Dims({ width: nextW, height: nextH });
+        };
+
+        const scheduleOverlaySync = () => {
+            if (rafSyncRef.current !== null) return;
+            const raf = typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame
+                : (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
+            rafSyncRef.current = raf(() => {
+                rafSyncRef.current = null;
+                if (chartRef.current !== chart) return;
+                measurePane0();
+                setOverlayTick((n) => n + 1);
+            });
         };
 
         const handleCrosshairMove = (param: { time?: Time }) => {
@@ -434,6 +485,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
 
         const handleVisibleRangeChange = () => {
             updateMarkersFnRef.current();
+            scheduleOverlaySync();
         };
         chart.timeScale().subscribeVisibleLogicalRangeChange?.(handleVisibleRangeChange);
 
@@ -445,6 +497,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                 : getFallbackChartHeight();
             chart.applyOptions({ width: w, height: h });
             measurePane0();
+            setOverlayTick((n) => n + 1);
         };
 
         let resizeObserver: ResizeObserver | null = null;
@@ -453,10 +506,24 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             resizeObserver.observe(container);
         }
         window.addEventListener('resize', updateSize);
+        container.addEventListener('wheel', scheduleOverlaySync, { passive: true });
+        container.addEventListener('pointerup', scheduleOverlaySync, { passive: true });
+        container.addEventListener('touchend', scheduleOverlaySync, { passive: true });
         measurePane0();
 
         return () => {
+            if (rafSyncRef.current !== null) {
+                if (typeof cancelAnimationFrame === 'function') {
+                    cancelAnimationFrame(rafSyncRef.current);
+                } else {
+                    clearTimeout(rafSyncRef.current);
+                }
+                rafSyncRef.current = null;
+            }
             window.removeEventListener('resize', updateSize);
+            container.removeEventListener('wheel', scheduleOverlaySync);
+            container.removeEventListener('pointerup', scheduleOverlaySync);
+            container.removeEventListener('touchend', scheduleOverlaySync);
             resizeObserver?.disconnect();
             chart.unsubscribeCrosshairMove(handleCrosshairMove);
             chart.timeScale().unsubscribeVisibleLogicalRangeChange?.(handleVisibleRangeChange);
@@ -738,6 +805,35 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         }
     }, [bars, indicators.activeSubPane, indicators.params, computed, colorScheme, isTwStock, locale, isIntraday]);
 
+    // Trigger SVG structure coordinate re-projection after data / toggle / scale changes
+    useEffect(() => {
+        if (!indicators.overlays.liq && !indicators.overlays.srVp && !indicators.overlays.smv) return;
+        const raf = typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame
+            : (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
+        const id = raf(() => {
+            const chart = chartRef.current;
+            if (chart) {
+                const p0Height = typeof chart.paneSize === 'function' ? chart.paneSize(0)?.height : 0;
+                const tsWidth = typeof chart.timeScale?.().width === 'function' ? chart.timeScale().width() : 0;
+                if (p0Height && p0Height > 0) {
+                    setPane0Dims({
+                        width: tsWidth && tsWidth > 0 ? Math.round(tsWidth) : Math.max(1, (containerRef.current?.clientWidth || 370) - 56),
+                        height: Math.round(p0Height),
+                    });
+                }
+            }
+            setOverlayTick((n) => n + 1);
+        });
+        return () => {
+            if (typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(id);
+            } else {
+                clearTimeout(id);
+            }
+        };
+    }, [bars, scaleMode, colorScheme, indicators.overlays.liq, indicators.overlays.srVp, indicators.overlays.smv, liqData, vpSrData, smvData, locale, isIntraday]);
+
     const activeIndex = hoveredTimeKey !== null
         ? (barIndexByKey.get(hoveredTimeKey) ?? bars.length - 1)
         : bars.length - 1;
@@ -986,6 +1082,74 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                     )}
                 </button>
 
+                <button
+                    type="button"
+                    className={`terminal-overlay-check${indicators.overlays.liq ? ' checked' : ''}`}
+                    data-testid="overlay-toggle-liq"
+                    aria-pressed={indicators.overlays.liq}
+                    onClick={() => onToggleOverlay('liq')}
+                >
+                    <span
+                        className="overlay-checkbox-box"
+                        style={indicators.overlays.liq
+                            ? { backgroundColor: LIQ_COLOR, borderColor: LIQ_COLOR }
+                            : { borderColor: LIQ_COLOR }}
+                    >
+                        {indicators.overlays.liq && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span className="overlay-check-label" style={{ color: LIQ_COLOR }}>
+                        LIQ
+                    </span>
+                </button>
+
+                <button
+                    type="button"
+                    className={`terminal-overlay-check${indicators.overlays.srVp ? ' checked' : ''}`}
+                    data-testid="overlay-toggle-srVp"
+                    aria-pressed={indicators.overlays.srVp}
+                    onClick={() => onToggleOverlay('srVp')}
+                >
+                    <span
+                        className="overlay-checkbox-box"
+                        style={indicators.overlays.srVp
+                            ? { backgroundColor: SR_VP_COLOR, borderColor: SR_VP_COLOR }
+                            : { borderColor: SR_VP_COLOR }}
+                    >
+                        {indicators.overlays.srVp && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span className="overlay-check-label" style={{ color: SR_VP_COLOR }}>
+                        SR/VP
+                    </span>
+                </button>
+
+                <button
+                    type="button"
+                    className={`terminal-overlay-check${indicators.overlays.smv ? ' checked' : ''}`}
+                    data-testid="overlay-toggle-smv"
+                    aria-pressed={indicators.overlays.smv}
+                    onClick={() => onToggleOverlay('smv')}
+                >
+                    <span
+                        className="overlay-checkbox-box"
+                        style={indicators.overlays.smv
+                            ? { backgroundColor: SMV_COLOR, borderColor: SMV_COLOR }
+                            : { borderColor: SMV_COLOR }}
+                    >
+                        {indicators.overlays.smv && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span className="overlay-check-label" style={{ color: SMV_COLOR }}>
+                        SMV
+                    </span>
+                    {indicators.overlays.smv
+                        && smvData
+                        && activeIndex >= 0
+                        && smvData.zScores[activeIndex] >= indicators.params.smvZThreshold && (
+                            <span className="overlay-check-val">
+                                Z+{smvData.zScores[activeIndex].toFixed(1)}
+                            </span>
+                        )}
+                </button>
+
                 {isHolding && (
                     <button
                         type="button"
@@ -1017,6 +1181,390 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                     data-testid="terminal-chart-canvas"
                     aria-label={`${symbol} candlestick chart`}
                 />
+                {(() => {
+                    const hasStructure = indicators.overlays.liq || indicators.overlays.srVp || indicators.overlays.smv;
+                    const chart = chartRef.current;
+                    const series = seriesRef.current;
+                    if (!hasStructure || bars.length === 0 || !chart || !series) return null;
+
+                    void overlayTick;
+                    const ts = chart.timeScale();
+                    const tsW = typeof ts.width === 'function' ? ts.width() : 0;
+                    const plotW = Math.round(tsW > 0 ? tsW : (pane0Dims?.width || 320));
+                    const pane0H = Math.round(
+                        (typeof chart.paneSize === 'function' ? chart.paneSize(0)?.height : 0)
+                        || pane0Dims?.height
+                        || 280,
+                    );
+                    if (plotW <= 0 || pane0H <= 0) return null;
+
+                    const upCol = colorScheme === 'tw' ? UP_COLOR_TW : UP_COLOR_INTL;
+                    const downCol = colorScheme === 'tw' ? DOWN_COLOR_TW : DOWN_COLOR_INTL;
+
+                    const toY = (price: number): number | null => {
+                        try {
+                            const c = series.priceToCoordinate(price);
+                            return typeof c === 'number' && Number.isFinite(c) ? c : null;
+                        } catch {
+                            return null;
+                        }
+                    };
+                    const toX = (idx: number): number | null => {
+                        try {
+                            const c = ts.logicalToCoordinate?.(idx as Logical);
+                            return typeof c === 'number' && Number.isFinite(c) ? c : null;
+                        } catch {
+                            return null;
+                        }
+                    };
+
+                    let visFrom = Math.max(0, bars.length - getDefaultVisibleCount());
+                    let visTo = bars.length - 1;
+                    try {
+                        const lr = ts.getVisibleLogicalRange?.();
+                        if (lr && Number.isFinite(lr.from) && Number.isFinite(lr.to)) {
+                            visFrom = Math.max(0, Math.floor(lr.from) - 2);
+                            visTo = Math.min(bars.length - 1, Math.ceil(lr.to) + 2);
+                        }
+                    } catch {
+                        // Fall back to default visible slice
+                    }
+
+                    const svgNodes: ReactNode[] = [];
+
+                    // 1. Buyers & Sellers Volume Profile + Dynamic Support/Resistance
+                    if (indicators.overlays.srVp && vpSrData) {
+                        const { profile, levels } = vpSrData;
+                        const profMaxW = Math.min(76, Math.max(34, plotW * 0.18));
+                        const rightEdge = plotW - 3;
+
+                        if (profile && profile.maxVol > 0) {
+                            const { bot, step, rows, tot, buy, maxVol, pocRow, pocPrice } = profile;
+                            for (let r = 0; r < rows; r++) {
+                                const rv = tot[r];
+                                if (rv <= 0) continue;
+                                const yTop = toY(bot + (r + 0.92) * step);
+                                const yBot = toY(bot + (r + 0.08) * step);
+                                if (yTop === null || yBot === null) continue;
+                                if (yBot < 0 || yTop > pane0H) continue;
+
+                                const h = Math.max(1.5, Math.abs(yBot - yTop));
+                                const y = Math.min(yTop, yBot);
+                                const str = rv / maxVol;
+                                const totalW = Math.max(2, profMaxW * str);
+                                const bShare = Math.max(0, Math.min(1, buy[r] / rv));
+                                const buyW = totalW * bShare;
+                                const sellW = totalW - buyW;
+                                const xStart = rightEdge - totalW;
+                                const alpha = (0.24 + 0.30 * str).toFixed(2);
+
+                                if (sellW > 0.5) {
+                                    svgNodes.push(
+                                        <rect
+                                            key={`vp-s-${r}`}
+                                            x={xStart}
+                                            y={y}
+                                            width={sellW}
+                                            height={h}
+                                            fill={`rgba(74, 88, 182, ${alpha})`}
+                                        />,
+                                    );
+                                }
+                                if (buyW > 0.5) {
+                                    svgNodes.push(
+                                        <rect
+                                            key={`vp-b-${r}`}
+                                            x={xStart + sellW}
+                                            y={y}
+                                            width={buyW}
+                                            height={h}
+                                            fill={`rgba(43, 158, 143, ${alpha})`}
+                                        />,
+                                    );
+                                }
+                                if (r === pocRow) {
+                                    svgNodes.push(
+                                        <rect
+                                            key={`vp-poc-box-${r}`}
+                                            x={xStart}
+                                            y={y}
+                                            width={totalW}
+                                            height={h}
+                                            fill="none"
+                                            stroke="#f59e0b"
+                                            strokeWidth={1.2}
+                                        />,
+                                    );
+                                }
+                            }
+
+                            const pocY = toY(pocPrice);
+                            if (pocY !== null && pocY >= 6 && pocY <= pane0H - 6) {
+                                const pocLeft = Math.max(6, rightEdge - profMaxW - 52);
+                                const pocTxt = `POC ${formatMarkerPrice(pocPrice)}`;
+                                const pocBw = pocTxt.length * 5.4 + 10;
+                                const bx = Math.max(4, pocLeft - pocBw - 2);
+                                svgNodes.push(
+                                    <g key="vp-poc" data-testid="structure-vp-poc">
+                                        <line
+                                            x1={pocLeft}
+                                            y1={pocY}
+                                            x2={rightEdge}
+                                            y2={pocY}
+                                            stroke="#f59e0b"
+                                            strokeWidth={1.1}
+                                            strokeDasharray="3,2"
+                                        />
+                                        <rect
+                                            x={bx}
+                                            y={pocY - 7}
+                                            width={pocBw}
+                                            height={14}
+                                            rx={2}
+                                            fill="rgba(13, 16, 22, 0.92)"
+                                            stroke="#f59e0b"
+                                            strokeWidth={0.8}
+                                        />
+                                        <text
+                                            x={bx + pocBw / 2}
+                                            y={pocY + 3}
+                                            textAnchor="middle"
+                                            fill="#f59e0b"
+                                            fontSize={8.5}
+                                            fontWeight={700}
+                                        >
+                                            {pocTxt}
+                                        </text>
+                                    </g>,
+                                );
+                            }
+                        }
+
+                        levels.forEach((lv, idx) => {
+                            const y = toY(lv.p);
+                            if (y === null || y < 2 || y > pane0H - 2) return;
+                            const rawX = toX(lv.bornIndex);
+                            const x1 = rawX === null ? 0 : Math.max(0, Math.min(plotW - 14, rawX));
+                            const x2 = plotW - 2;
+                            const col = lv.supp ? upCol : downCol;
+                            const sw = lv.sc >= 70 ? 1.6 : lv.sc >= 50 ? 1.2 : 1.0;
+                            const op = lv.sc >= 70 ? 0.85 : lv.sc >= 50 ? 0.65 : 0.45;
+                            const scTxt = `${lv.supp ? 'S' : 'R'}${Math.round(lv.sc)}`;
+                            const pillW = 24;
+                            const pillX = Math.max(4, plotW - pillW - 4);
+                            const pillY = Math.max(2, Math.min(pane0H - 14, y - 6));
+
+                            svgNodes.push(
+                                <g key={`sr-${idx}`} data-testid="structure-sr-level">
+                                    <line
+                                        x1={x1}
+                                        y1={y}
+                                        x2={x2}
+                                        y2={y}
+                                        stroke={col}
+                                        strokeWidth={sw}
+                                        strokeOpacity={op}
+                                    />
+                                    {rawX !== null && rawX >= 0 && rawX <= plotW && (
+                                        <circle cx={rawX} cy={y} r={2.6} fill={col} fillOpacity={0.85} />
+                                    )}
+                                    <rect
+                                        x={pillX}
+                                        y={pillY}
+                                        width={pillW}
+                                        height={12}
+                                        rx={2}
+                                        fill="rgba(13, 16, 22, 0.9)"
+                                        stroke={col}
+                                        strokeWidth={0.75}
+                                    />
+                                    <text
+                                        x={pillX + pillW / 2}
+                                        y={pillY + 8.8}
+                                        textAnchor="middle"
+                                        fill={col}
+                                        fontSize={8}
+                                        fontWeight={700}
+                                    >
+                                        {scTxt}
+                                    </text>
+                                </g>,
+                            );
+                        });
+                    }
+
+                    // 2. Smart Money Volume (SMV) Levels, Z-Score Bubbles & Summary Badge
+                    if (indicators.overlays.smv && smvData) {
+                        const { bubbles, levels, summary } = smvData;
+
+                        levels.forEach((lv, idx) => {
+                            const y = toY(lv.price);
+                            if (y === null || y < 2 || y > pane0H - 2) return;
+                            const rawX = toX(lv.createdIndex);
+                            const x1 = rawX === null ? 0 : Math.max(0, Math.min(plotW - 10, rawX));
+                            const col = lv.cls === 'smart'
+                                ? (lv.isBull ? SMV_COLOR : '#ff453a')
+                                : (lv.isBull ? '#9ca3af' : '#6b7280');
+                            const op = lv.cls === 'smart' ? 0.78 : 0.42;
+
+                            svgNodes.push(
+                                <line
+                                    key={`smv-lvl-${idx}`}
+                                    data-testid="structure-smv-level"
+                                    x1={x1}
+                                    y1={y}
+                                    x2={plotW - 2}
+                                    y2={y}
+                                    stroke={col}
+                                    strokeWidth={lv.cls === 'smart' ? 1.3 : 1}
+                                    strokeDasharray="4,2"
+                                    strokeOpacity={op}
+                                />,
+                            );
+                        });
+
+                        bubbles.forEach((b, idx) => {
+                            if (b.index < visFrom || b.index > visTo) return;
+                            const x = toX(b.index);
+                            const y = toY(b.price);
+                            if (x === null || y === null || y < 2 || y > pane0H - 2) return;
+                            const col = b.cls === 'smart'
+                                ? (b.isBull ? SMV_COLOR : '#ff453a')
+                                : (b.isBull ? '#9ca3af' : '#6b7280');
+                            const r = Math.max(3.5, Math.min(11, 2 + b.z * 1.4));
+                            const op = Math.min(0.82, 0.25 + b.z * 0.1);
+
+                            svgNodes.push(
+                                <circle
+                                    key={`smv-bub-${idx}`}
+                                    data-testid="structure-smv-bubble"
+                                    cx={x}
+                                    cy={y}
+                                    r={r}
+                                    fill={col}
+                                    fillOpacity={op}
+                                    stroke={col}
+                                    strokeWidth={1}
+                                />,
+                            );
+                        });
+
+                        const fmtVol = (v: number) => formatReadoutVolume(v / volumeDivisor, isTwStock, locale);
+                        const line1 = `${t.terminalSmvSmartLabel} ${t.terminalSmvProfitShort}:${fmtVol(summary.smartProfit)} ${t.terminalSmvLossShort}:${fmtVol(summary.smartLoss)}`;
+                        const line2 = `${t.terminalSmvRetailLabel} ${t.terminalSmvProfitShort}:${fmtVol(summary.retailProfit)} ${t.terminalSmvLossShort}:${fmtVol(summary.retailLoss)}`;
+                        const boxW = Math.min(plotW - 12, Math.max(138, Math.max(line1.length, line2.length) * 6.1 + 14));
+
+                        svgNodes.push(
+                            <g key="smv-summary" data-testid="structure-smv-summary">
+                                <rect
+                                    x={6}
+                                    y={6}
+                                    width={boxW}
+                                    height={32}
+                                    rx={4}
+                                    fill="rgba(13, 16, 22, 0.88)"
+                                    stroke="rgba(255, 255, 255, 0.14)"
+                                    strokeWidth={0.8}
+                                />
+                                <text x={12} y={18} fill={SMV_COLOR} fontSize={8.5} fontWeight={700}>
+                                    {line1}
+                                </text>
+                                <text x={12} y={31} fill="#94a3b8" fontSize={8.5} fontWeight={600}>
+                                    {line2}
+                                </text>
+                            </g>,
+                        );
+                    }
+
+                    // 3. Liquidity Hunter (LIQ) Pools & Sweep BUY/SELL Signals
+                    if (indicators.overlays.liq && liqData) {
+                        const pools: Array<{ key: string; price: number | null; idx: number | null; label: string; col: string }> = [
+                            { key: 'high', price: liqData.latestPoolHigh, idx: liqData.poolHighIndex, label: t.terminalLiqHigh, col: downCol },
+                            { key: 'low', price: liqData.latestPoolLow, idx: liqData.poolLowIndex, label: t.terminalLiqLow, col: upCol },
+                        ];
+
+                        pools.forEach((pool) => {
+                            if (pool.price === null || pool.idx === null) return;
+                            const y = toY(pool.price);
+                            if (y === null || y < 6 || y > pane0H - 6) return;
+                            const rawX = toX(pool.idx);
+                            const x1 = rawX === null ? 0 : Math.max(0, Math.min(plotW - 40, rawX));
+                            svgNodes.push(
+                                <g key={`liq-pool-${pool.key}`} data-testid="structure-liq-pool">
+                                    <line
+                                        x1={x1}
+                                        y1={y}
+                                        x2={plotW - 2}
+                                        y2={y}
+                                        stroke={pool.col}
+                                        strokeWidth={1}
+                                        strokeDasharray="2,3"
+                                        strokeOpacity={0.75}
+                                    />
+                                    <text
+                                        x={Math.min(plotW - 36, x1 + 4)}
+                                        y={Math.max(10, y - 3)}
+                                        fill={pool.col}
+                                        fontSize={8}
+                                        fontWeight={700}
+                                    >
+                                        {pool.label}
+                                    </text>
+                                </g>,
+                            );
+                        });
+
+                        liqData.signals.forEach((sig, idx) => {
+                            if (sig.index < visFrom || sig.index > visTo) return;
+                            const x = toX(sig.index);
+                            const yRaw = toY(sig.price);
+                            if (x === null || yRaw === null || x < 6 || x > plotW - 6) return;
+
+                            const isBuy = sig.type === 'buy';
+                            const pillW = 28;
+                            const pillH = 13;
+                            const yOff = isBuy ? yRaw + 12 : yRaw - 12 - pillH;
+                            if (yOff < 2 || yOff + pillH > pane0H - 2) return;
+
+                            const px = Math.max(2, Math.min(plotW - pillW - 2, x - pillW / 2));
+                            const col = isBuy ? upCol : downCol;
+                            const txt = isBuy ? 'BUY' : 'SELL';
+                            const triPts = isBuy
+                                ? `${x},${yRaw + 4} ${x - 3.5},${yOff + 1} ${x + 3.5},${yOff + 1}`
+                                : `${x},${yRaw - 4} ${x - 3.5},${yOff + pillH - 1} ${x + 3.5},${yOff + pillH - 1}`;
+
+                            svgNodes.push(
+                                <g key={`liq-sig-${idx}`} data-testid="structure-liq-signal">
+                                    <polygon points={triPts} fill={col} />
+                                    <rect x={px} y={yOff} width={pillW} height={pillH} rx={2} fill={col} />
+                                    <text
+                                        x={px + pillW / 2}
+                                        y={yOff + 9.5}
+                                        textAnchor="middle"
+                                        fill="#ffffff"
+                                        fontSize={8}
+                                        fontWeight={700}
+                                    >
+                                        {txt}
+                                    </text>
+                                </g>,
+                            );
+                        });
+                    }
+
+                    return (
+                        <svg
+                            className="terminal-structure-svg"
+                            data-testid="terminal-structure-svg"
+                            width={plotW}
+                            height={pane0H}
+                            viewBox={`0 0 ${plotW} ${pane0H}`}
+                            aria-hidden="true"
+                        >
+                            {svgNodes}
+                        </svg>
+                    );
+                })()}
                 {bars.length > 0 && (
                     <div
                         className="terminal-sub-readout"

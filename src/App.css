@@ -3558,6 +3558,15 @@ input:focus {
   touch-action: pan-y;
 }
 
+.terminal-structure-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 3;
+  overflow: hidden;
+}
+
 .terminal-sub-readout {
   position: absolute;
   left: 8px;

@@ -20,6 +20,8 @@ const chartMocks = vi.hoisted(() => {
         fitContent: vi.fn(),
         setVisibleLogicalRange: vi.fn(),
         getVisibleLogicalRange: vi.fn(() => ({ from: 0, to: 39 })),
+        logicalToCoordinate: vi.fn((idx: number) => 10 + idx * 3.5),
+        width: vi.fn(() => 340),
         subscribeVisibleLogicalRangeChange: vi.fn(),
         unsubscribeVisibleLogicalRangeChange: vi.fn(),
     };
@@ -36,6 +38,7 @@ const chartMocks = vi.hoisted(() => {
                 paneIndex: paneIndex ?? 0,
                 setData: vi.fn(),
                 applyOptions: vi.fn(),
+                priceToCoordinate: vi.fn((p: number) => 260 - (p - 90) * 3),
                 createPriceLine: vi.fn((lineOpts: Record<string, unknown>) => {
                     const line = { ...lineOpts };
                     priceLines.push(line);
@@ -322,5 +325,143 @@ describe('TerminalChart', () => {
 
         unmount();
         expect(chartMocks.chart.remove).toHaveBeenCalled();
+    });
+
+    it('renders LIQ, SR/VP, and SMV structure overlays declaratively in SVG and leaves zero residual SVG when off', async () => {
+        const structureBars: TerminalCandle[] = Array.from({ length: 88 }, (_, i) => {
+            const dt = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+            const ts = Math.floor(Date.UTC(2026, 0, 1 + i) / 1000);
+            let o = 104;
+            let h = 108;
+            let l = 100;
+            let c = 105;
+            let v = 10_000_000 + (i % 5) * 400_000;
+
+            if (i === 10) {
+                o = 110; h = 125; l = 108; c = 112; v = 14_000_000;
+            } else if (i === 19) {
+                o = 112; h = 128; l = 110; c = 114; v = 15_000_000;
+            } else if (i === 25) {
+                o = 100; h = 103; l = 85; c = 99; v = 14_500_000;
+            } else if (i === 32) {
+                o = 99; h = 103; l = 82; c = 96; v = 16_000_000;
+            } else if (i < 72) {
+                const phase = i % 16;
+                if (phase === 4) {
+                    o = 112; h = 118; l = 110; c = 113; v = 26_000_000;
+                } else if (phase === 12) {
+                    o = 94; h = 96; l = 89; c = 93; v = 25_000_000;
+                } else {
+                    const wave = Math.sin((i / 16) * Math.PI * 2) * 7;
+                    o = 103 + wave;
+                    c = 104 + wave;
+                    h = Math.max(o, c) + 2;
+                    l = Math.min(o, c) - 2;
+                    v = 11_000_000 + (i % 4) * 800_000;
+                }
+            } else if (i === 72) {
+                // Big volume Z-score spike
+                o = 108; h = 116; l = 108; c = 115; v = 350_000_000;
+            } else if (i > 72) {
+                // Stay above bar 72 so support S/R and bullish SMV level stay intact/unmitigated
+                o = 119 + (i % 3); h = 123 + (i % 3); l = 118 + (i % 3); c = 121 + (i % 3); v = 11_000_000;
+            }
+
+            return { time: dt, chartTime: dt, timestamp: ts, open: o, high: h, low: l, close: c, volume: v };
+        });
+
+        const onToggleOverlay = vi.fn();
+        const baseIndicators: TerminalIndicatorSettings = {
+            ...DEFAULT_INDICATOR_SETTINGS,
+            overlays: {
+                ...DEFAULT_INDICATOR_SETTINGS.overlays,
+                liq: false,
+                srVp: false,
+                smv: false,
+            },
+        };
+
+        const { rerender } = render(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={structureBars}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={baseIndicators}
+                onToggleOverlay={onToggleOverlay}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        expect(screen.queryByTestId('terminal-structure-svg')).toBeNull();
+
+        fireEvent.click(screen.getByTestId('overlay-toggle-liq'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-srVp'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-smv'));
+        expect(onToggleOverlay).toHaveBeenNthCalledWith(1, 'liq');
+        expect(onToggleOverlay).toHaveBeenNthCalledWith(2, 'srVp');
+        expect(onToggleOverlay).toHaveBeenNthCalledWith(3, 'smv');
+
+        rerender(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={structureBars}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={{
+                    ...baseIndicators,
+                    overlays: {
+                        ...baseIndicators.overlays,
+                        liq: true,
+                        srVp: true,
+                        smv: true,
+                    },
+                }}
+                onToggleOverlay={onToggleOverlay}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('terminal-structure-svg')).toBeInTheDocument();
+            expect(screen.getByTestId('structure-vp-poc')).toBeInTheDocument();
+            expect(screen.getAllByTestId('structure-sr-level').length).toBeGreaterThan(0);
+            expect(screen.getAllByTestId('structure-liq-pool').length).toBeGreaterThan(0);
+            expect(screen.getAllByTestId('structure-liq-signal').length).toBeGreaterThan(0);
+            expect(screen.getAllByTestId('structure-smv-level').length).toBeGreaterThan(0);
+            expect(screen.getAllByTestId('structure-smv-bubble').length).toBeGreaterThan(0);
+            expect(screen.getByTestId('structure-smv-summary')).toBeInTheDocument();
+        });
+
+        rerender(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={structureBars}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={baseIndicators}
+                onToggleOverlay={onToggleOverlay}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.queryByTestId('terminal-structure-svg')).toBeNull();
+        });
     });
 });

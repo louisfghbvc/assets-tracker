@@ -11,6 +11,9 @@ export interface TerminalOverlayFlags {
     ma60: boolean;
     bb: boolean;
     vwap: boolean;
+    liq: boolean;
+    srVp: boolean;
+    smv: boolean;
 }
 
 export interface TerminalIndicatorParams {
@@ -29,6 +32,9 @@ export interface TerminalIndicatorParams {
     rsiPeriod: number;
     biasPeriods: [number, number, number];
     wrPeriod: number;
+    swingLen: number;
+    smvZThreshold: number;
+    smvZLen: number;
 }
 
 export interface TerminalIndicatorSettings {
@@ -55,6 +61,9 @@ export const INDICATOR_PARAM_BOUNDS = {
     rsiPeriod: { min: 2, max: 100 },
     biasPeriod: { min: 2, max: 200 },
     wrPeriod: { min: 2, max: 100 },
+    swingLen: { min: 2, max: 30 },
+    smvZThreshold: { min: 1.0, max: 5.0 },
+    smvZLen: { min: 10, max: 200 },
 } as const;
 
 export const DEFAULT_INDICATOR_SETTINGS: TerminalIndicatorSettings = {
@@ -65,6 +74,9 @@ export const DEFAULT_INDICATOR_SETTINGS: TerminalIndicatorSettings = {
         ma60: false,
         bb: false,
         vwap: false,
+        liq: false,
+        srVp: false,
+        smv: false,
     },
     activeSubPane: 'vol',
     params: {
@@ -83,6 +95,9 @@ export const DEFAULT_INDICATOR_SETTINGS: TerminalIndicatorSettings = {
         rsiPeriod: 14,
         biasPeriods: [6, 12, 24],
         wrPeriod: 14,
+        swingLen: 5,
+        smvZThreshold: 2.0,
+        smvZLen: 50,
     },
 };
 
@@ -176,6 +191,9 @@ export function sanitizeIndicatorSettings(raw: unknown): TerminalIndicatorSettin
             ma60: typeof rawOverlays.ma60 === 'boolean' ? rawOverlays.ma60 : defaults.overlays.ma60,
             bb: typeof rawOverlays.bb === 'boolean' ? rawOverlays.bb : defaults.overlays.bb,
             vwap: typeof rawOverlays.vwap === 'boolean' ? rawOverlays.vwap : defaults.overlays.vwap,
+            liq: typeof rawOverlays.liq === 'boolean' ? rawOverlays.liq : defaults.overlays.liq,
+            srVp: typeof rawOverlays.srVp === 'boolean' ? rawOverlays.srVp : defaults.overlays.srVp,
+            smv: typeof rawOverlays.smv === 'boolean' ? rawOverlays.smv : defaults.overlays.smv,
         },
         activeSubPane,
         params: {
@@ -194,6 +212,9 @@ export function sanitizeIndicatorSettings(raw: unknown): TerminalIndicatorSettin
             rsiPeriod: clampInt(rawParams.rsiPeriod, defaults.params.rsiPeriod, INDICATOR_PARAM_BOUNDS.rsiPeriod.min, INDICATOR_PARAM_BOUNDS.rsiPeriod.max),
             biasPeriods,
             wrPeriod: clampInt(rawParams.wrPeriod, defaults.params.wrPeriod, INDICATOR_PARAM_BOUNDS.wrPeriod.min, INDICATOR_PARAM_BOUNDS.wrPeriod.max),
+            swingLen: clampInt(rawParams.swingLen, defaults.params.swingLen, INDICATOR_PARAM_BOUNDS.swingLen.min, INDICATOR_PARAM_BOUNDS.swingLen.max),
+            smvZThreshold: clampFloat(rawParams.smvZThreshold, defaults.params.smvZThreshold, INDICATOR_PARAM_BOUNDS.smvZThreshold.min, INDICATOR_PARAM_BOUNDS.smvZThreshold.max),
+            smvZLen: clampInt(rawParams.smvZLen, defaults.params.smvZLen, INDICATOR_PARAM_BOUNDS.smvZLen.min, INDICATOR_PARAM_BOUNDS.smvZLen.max),
         },
     };
 }

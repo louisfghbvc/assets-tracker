@@ -420,6 +420,40 @@ export const TerminalSettingsDrawer: FC<TerminalSettingsDrawerProps> = ({
                     </div>
                 </div>
 
+                <div className="drawer-section">
+                    <p className="drawer-section-title">{t.terminalSectionStructure}</p>
+                    <div className="drawer-param-grid cols-3">
+                        <ParamNumberInput
+                            label={t.terminalParamSwingLen}
+                            value={params.swingLen}
+                            min={INDICATOR_PARAM_BOUNDS.swingLen.min}
+                            max={INDICATOR_PARAM_BOUNDS.swingLen.max}
+                            testId="param-swing-len"
+                            onInvalidFeedback={setHasInvalidInput}
+                            onCommit={(swingLen) => commitParams({ swingLen })}
+                        />
+                        <ParamNumberInput
+                            label={t.terminalParamSmvZ}
+                            value={params.smvZThreshold}
+                            min={INDICATOR_PARAM_BOUNDS.smvZThreshold.min}
+                            max={INDICATOR_PARAM_BOUNDS.smvZThreshold.max}
+                            step={0.1}
+                            testId="param-smv-z"
+                            onInvalidFeedback={setHasInvalidInput}
+                            onCommit={(smvZThreshold) => commitParams({ smvZThreshold })}
+                        />
+                        <ParamNumberInput
+                            label={t.terminalParamSmvLen}
+                            value={params.smvZLen}
+                            min={INDICATOR_PARAM_BOUNDS.smvZLen.min}
+                            max={INDICATOR_PARAM_BOUNDS.smvZLen.max}
+                            testId="param-smv-len"
+                            onInvalidFeedback={setHasInvalidInput}
+                            onCommit={(smvZLen) => commitParams({ smvZLen })}
+                        />
+                    </div>
+                </div>
+
                 <div className="drawer-footer">
                     <button
                         type="button"
