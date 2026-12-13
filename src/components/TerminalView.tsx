@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FC, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { RefreshCw, Search, Star, X } from 'lucide-react';
+import { Eye, EyeOff, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
+import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
     QUICK_INDEX_CATALOG,
     fetchTerminalCandles,
@@ -19,12 +20,20 @@ import {
     toChartQuerySymbol,
     type PriceScaleType,
     type TerminalCandle,
+    type TerminalDividendEvent,
     type TerminalPreferences,
-    type TerminalRange,
     type TerminalTimeframe,
     type WatchlistItem,
 } from '../services/terminalData';
 import { translations, type Language } from '../translations';
+import {
+    loadIndicatorSettings,
+    sanitizeIndicatorSettings,
+    saveIndicatorSettings,
+    type SubIndicatorType,
+    type TerminalIndicatorSettings,
+    type TerminalOverlayFlags,
+} from '../utils/terminalIndicators';
 
 export interface TerminalHolding {
     symbol: string;
@@ -41,11 +50,12 @@ export interface TerminalViewProps {
     language: Language;
     hideValues: boolean;
     onInitialSymbolConsumed?: () => void;
+    onClose?: () => void;
+    onTogglePrivacy?: () => void;
 }
 
-const TIMEFRAMES: TerminalTimeframe[] = ['1d', '1wk', '1mo'];
-const RANGES: TerminalRange[] = ['1M', '3M', '6M', '1Y', '3Y', 'ALL'];
-const SCALES: PriceScaleType[] = ['normal', 'percent', 'log'];
+const TIMEFRAMES: TerminalTimeframe[] = ['5m', '15m', '30m', '60m', '1d', '1wk', '1mo'];
+const SUB_INDICATORS: SubIndicatorType[] = ['vol', 'kdj', 'macd', 'rsi', 'bias', 'wr'];
 
 function formatQuotePrice(price: number): string {
     if (!Number.isFinite(price)) return '—';
@@ -57,18 +67,30 @@ function formatQuotePrice(price: number): string {
     });
 }
 
+function formatQuoteDiff(diff: number): string {
+    const abs = Math.abs(diff);
+    const digits = abs >= 1000 ? 1 : abs >= 10 ? 2 : abs >= 1 ? 3 : 4;
+    return abs.toLocaleString(undefined, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+    });
+}
+
 export const TerminalView: FC<TerminalViewProps> = ({
     holdings,
     initialSymbol = null,
     language,
     hideValues,
     onInitialSymbolConsumed,
+    onClose,
+    onTogglePrivacy,
 }) => {
     const t = translations[language];
 
     const [watchlist, setWatchlist] = useState<WatchlistItem[]>(loadWatchlist);
     const [prefs, setPrefs] = useState<TerminalPreferences>(loadTerminalPreferences);
     const [colorScheme, setColorScheme] = useState<MarketColorScheme>(loadMarketColorScheme);
+    const [indicators, setIndicators] = useState<TerminalIndicatorSettings>(loadIndicatorSettings);
 
     const [activeSymbol, setActiveSymbol] = useState<string>(() => {
         if (initialSymbol && initialSymbol.trim()) {
@@ -86,6 +108,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     });
 
     const [bars, setBars] = useState<TerminalCandle[]>([]);
+    const [events, setEvents] = useState<TerminalDividendEvent[]>([]);
     const [resolvedSymbol, setResolvedSymbol] = useState<string>(activeSymbol);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
@@ -93,6 +116,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const forceRefreshRef = useRef<boolean>(false);
 
     const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
+    const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
     const [searchQuery, setSearchQuery] = useState<string>('');
     const [searchResults, setSearchResults] = useState<WatchlistItem[]>([]);
     const [isSearching, setIsSearching] = useState<boolean>(false);
@@ -102,6 +126,30 @@ export const TerminalView: FC<TerminalViewProps> = ({
             const next = { ...prev, ...patch };
             saveTerminalPreferences(next);
             return next;
+        });
+    };
+
+    const updateIndicators = (next: TerminalIndicatorSettings) => {
+        const sanitized = sanitizeIndicatorSettings(next);
+        setIndicators(sanitized);
+        saveIndicatorSettings(sanitized);
+    };
+
+    const toggleOverlay = (key: keyof TerminalOverlayFlags) => {
+        updateIndicators({
+            ...indicators,
+            overlays: {
+                ...indicators.overlays,
+                [key]: !indicators.overlays[key],
+            },
+        });
+    };
+
+    const selectSubPane = (sub: SubIndicatorType) => {
+        if (indicators.activeSubPane === sub) return;
+        updateIndicators({
+            ...indicators,
+            activeSubPane: sub,
         });
     };
 
@@ -130,7 +178,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
         }
     }, [activeSymbol, prefs.lastSymbol]);
 
-    // Load OHLCV history when activeSymbol, timeframe, or manual refresh changes
+    // Load OHLCV history & best-effort dividend events when activeSymbol, timeframe, or refresh changes
     useEffect(() => {
         let cancelled = false;
         const forceRefresh = forceRefreshRef.current;
@@ -143,12 +191,14 @@ export const TerminalView: FC<TerminalViewProps> = ({
             .then((res) => {
                 if (cancelled) return;
                 setBars(res.bars);
+                setEvents(res.events ?? []);
                 setResolvedSymbol(res.resolvedSymbol);
                 setLoading(false);
             })
             .catch((err: unknown) => {
                 if (cancelled) return;
                 setBars([]);
+                setEvents([]);
                 setResolvedSymbol(activeSymbol);
                 setError(err instanceof Error && err.message ? err.message : t.terminalLoadError);
                 setLoading(false);
@@ -278,6 +328,11 @@ export const TerminalView: FC<TerminalViewProps> = ({
 
     const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
     const prevBar = bars.length > 1 ? bars[bars.length - 2] : null;
+    const quoteDiff = latestBar
+        ? prevBar
+            ? latestBar.close - prevBar.close
+            : latestBar.close - latestBar.open
+        : null;
     const latestChangePct = latestBar
         ? prevBar && prevBar.close > 0
             ? ((latestBar.close - prevBar.close) / prevBar.close) * 100
@@ -292,20 +347,141 @@ export const TerminalView: FC<TerminalViewProps> = ({
             : 'down';
 
     const timeframeLabels: Record<TerminalTimeframe, string> = {
+        '5m': t.terminalTf5m,
+        '15m': t.terminalTf15m,
+        '30m': t.terminalTf30m,
+        '60m': t.terminalTf60m,
         '1d': t.terminalDaily,
         '1wk': t.terminalWeekly,
         '1mo': t.terminalMonthly,
     };
 
-    const scaleLabels: Record<PriceScaleType, string> = {
-        normal: t.terminalScaleNormal,
-        percent: t.terminalScalePercent,
-        log: t.terminalScaleLog,
+    const subLabels: Record<SubIndicatorType, string> = {
+        vol: t.terminalSubVol,
+        kdj: t.terminalSubKdj,
+        macd: t.terminalSubMacd,
+        rsi: t.terminalSubRsi,
+        bias: t.terminalSubBias,
+        wr: t.terminalSubWr,
     };
 
     return (
-        <section className={`terminal-view animate-fade-in color-scheme-${colorScheme}`} data-testid="terminal-view">
-            {/* Top Ticker Switcher */}
+        <section
+            className={`terminal-view terminal-immersive-shell color-scheme-${colorScheme}`}
+            data-testid="terminal-view"
+        >
+            {/* Immersive Yahoo Top Bar */}
+            <header className="terminal-top-bar">
+                <div className="terminal-top-left">
+                    {onClose && (
+                        <button
+                            type="button"
+                            className="terminal-close-circle"
+                            data-testid="terminal-close-btn"
+                            aria-label={t.terminalBack}
+                            onClick={onClose}
+                        >
+                            <X size={18} />
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className="terminal-title-trigger"
+                        onClick={() => setIsSearchOpen(true)}
+                    >
+                        <span className="terminal-title-name">{displayName}</span>
+                        <span className="terminal-title-code" data-testid="terminal-active-symbol">
+                            {currentSymbolKey}
+                        </span>
+                    </button>
+                </div>
+
+                <div className="terminal-top-actions">
+                    <button
+                        type="button"
+                        className="terminal-icon-btn"
+                        data-testid="terminal-search-btn"
+                        aria-label={t.terminalSearchTitle}
+                        onClick={() => setIsSearchOpen(true)}
+                    >
+                        <Search size={16} />
+                    </button>
+                    <button
+                        type="button"
+                        className={`terminal-icon-btn${isInWatchlist ? ' starred' : ''}`}
+                        data-testid="terminal-watchlist-toggle"
+                        aria-pressed={isInWatchlist}
+                        aria-label={isInWatchlist ? t.terminalRemoveWatchlist : t.terminalAddWatchlist}
+                        title={isInWatchlist ? t.terminalRemoveWatchlist : t.terminalAddWatchlist}
+                        onClick={() => toggleWatchlistItem({
+                            symbol: currentSymbolKey,
+                            name: displayName,
+                            market: inferTerminalMarket(currentSymbolKey),
+                        })}
+                    >
+                        <Star size={16} fill={isInWatchlist ? 'currentColor' : 'none'} />
+                    </button>
+                    {onTogglePrivacy && (
+                        <button
+                            type="button"
+                            className="terminal-icon-btn"
+                            data-testid="privacy-toggle"
+                            aria-label="Privacy toggle"
+                            aria-pressed={hideValues}
+                            onClick={onTogglePrivacy}
+                        >
+                            {hideValues ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className="terminal-icon-btn"
+                        data-testid="terminal-settings-btn"
+                        aria-label={t.terminalSettingsTitle}
+                        title={t.terminalSettingsTitle}
+                        onClick={() => setIsSettingsOpen(true)}
+                    >
+                        <SlidersHorizontal size={16} />
+                    </button>
+                    <button
+                        type="button"
+                        className="terminal-icon-btn"
+                        data-testid="terminal-refresh-btn"
+                        aria-label={t.terminalRefresh}
+                        title={t.terminalRefresh}
+                        disabled={loading}
+                        onClick={handleRefreshOrRetry}
+                    >
+                        <RefreshCw size={15} className={loading ? 'spin' : ''} />
+                    </button>
+                </div>
+            </header>
+
+            {/* Yahoo Quote Summary Row */}
+            <div className="terminal-quote-row">
+                <div className="terminal-quote-left">
+                    <span
+                        className={`terminal-quote-price ${quoteDirClass}`}
+                        data-testid="terminal-quote-price"
+                    >
+                        {latestBar ? formatQuotePrice(latestBar.close) : '—'}
+                    </span>
+                    {matchedHolding && (
+                        <span className="terminal-holding-cost" data-testid="terminal-holding-cost">
+                            {t.avgCost}: {hideValues ? '••••' : formatQuotePrice(matchedHolding.cost)}
+                        </span>
+                    )}
+                </div>
+
+                {latestChangePct !== null && quoteDiff !== null && (
+                    <span className={`terminal-quote-delta ${quoteDirClass}`}>
+                        {quoteDiff > 0 ? '▲' : quoteDiff < 0 ? '▼' : ''}{' '}
+                        {formatQuoteDiff(quoteDiff)} ({Math.abs(latestChangePct).toFixed(2)}%)
+                    </span>
+                )}
+            </div>
+
+            {/* Compact Holdings / Watchlist Strip */}
             <div className="terminal-ticker-bar">
                 <div className="terminal-ticker-scroll" role="tablist" aria-label={t.terminal}>
                     {tickerStripItems.map((item) => {
@@ -326,195 +502,95 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         );
                     })}
                 </div>
-                <button
-                    type="button"
-                    className="terminal-search-btn"
-                    data-testid="terminal-search-btn"
-                    aria-label={t.terminalSearchTitle}
-                    onClick={() => setIsSearchOpen(true)}
-                >
-                    <Search size={17} />
-                </button>
             </div>
 
-            {/* Symbol Header */}
-            <div className="card terminal-main-card">
-                <div className="terminal-symbol-header">
-                    <div className="terminal-symbol-identity">
-                        <div className="terminal-symbol-title-row">
-                            <h2 className="terminal-symbol-code" data-testid="terminal-active-symbol">
-                                {currentSymbolKey}
-                            </h2>
-                            <button
-                                type="button"
-                                className={`terminal-icon-btn${isInWatchlist ? ' starred' : ''}`}
-                                data-testid="terminal-watchlist-toggle"
-                                aria-pressed={isInWatchlist}
-                                aria-label={isInWatchlist ? t.terminalRemoveWatchlist : t.terminalAddWatchlist}
-                                title={isInWatchlist ? t.terminalRemoveWatchlist : t.terminalAddWatchlist}
-                                onClick={() => toggleWatchlistItem({
-                                    symbol: currentSymbolKey,
-                                    name: displayName,
-                                    market: inferTerminalMarket(currentSymbolKey),
-                                })}
-                            >
-                                <Star size={16} fill={isInWatchlist ? 'currentColor' : 'none'} />
-                            </button>
-                            <button
-                                type="button"
-                                className="terminal-icon-btn"
-                                data-testid="terminal-refresh-btn"
-                                aria-label={t.terminalRefresh}
-                                title={t.terminalRefresh}
-                                disabled={loading}
-                                onClick={handleRefreshOrRetry}
-                            >
-                                <RefreshCw size={15} className={loading ? 'spin' : ''} />
-                            </button>
-                        </div>
-                        <p className="terminal-symbol-name">{displayName}</p>
-                    </div>
+            {/* Segmented Timeframe Bar (5m / 15m / 30m / 60m / 1D / 1W / 1M) */}
+            <div className="terminal-tf-bar" role="group" aria-label="Timeframe selector">
+                {TIMEFRAMES.map((tf) => (
+                    <button
+                        key={tf}
+                        type="button"
+                        data-testid={`terminal-tf-${tf}`}
+                        aria-pressed={prefs.timeframe === tf}
+                        className={`terminal-tf-btn${prefs.timeframe === tf ? ' active' : ''}`}
+                        onClick={() => updatePrefs({ timeframe: tf })}
+                    >
+                        {timeframeLabels[tf]}
+                    </button>
+                ))}
+            </div>
 
-                    <div className="terminal-quote-summary">
-                        <span className="terminal-quote-price" data-testid="terminal-quote-price">
-                            {latestBar ? formatQuotePrice(latestBar.close) : '—'}
-                        </span>
-                        {latestChangePct !== null && (
-                            <span className={`terminal-quote-chg ${quoteDirClass}`}>
-                                {latestChangePct > 0 ? '+' : ''}
-                                {latestChangePct.toFixed(2)}%
-                            </span>
-                        )}
-                    </div>
-                </div>
-
-                {matchedHolding && (
-                    <div className="terminal-holding-badge-row">
-                        <span className="terminal-holding-cost" data-testid="terminal-holding-cost">
-                            {t.avgCost}: {hideValues ? '••••' : formatQuotePrice(matchedHolding.cost)}
-                        </span>
-                        {hideValues && (
-                            <span className="terminal-cost-hidden-hint">{t.terminalCostHiddenInPrivacy}</span>
-                        )}
+            {/* Main Dual-Pane Chart Stage */}
+            <div className="terminal-chart-stage">
+                {loading && (
+                    <div className="terminal-chart-state" role="status">
+                        <div className="spinner" />
+                        <span>{t.terminalLoading}</span>
                     </div>
                 )}
 
-                {/* Timeframe, Range & Chart Mode Controls */}
-                <div className="terminal-controls">
-                    <div className="terminal-controls-row">
-                        <div className="terminal-pill-group">
-                            {TIMEFRAMES.map((tf) => (
-                                <button
-                                    key={tf}
-                                    type="button"
-                                    data-testid={`terminal-tf-${tf}`}
-                                    aria-pressed={prefs.timeframe === tf}
-                                    className={`terminal-pill${prefs.timeframe === tf ? ' active' : ''}`}
-                                    onClick={() => updatePrefs({ timeframe: tf })}
-                                >
-                                    {timeframeLabels[tf]}
-                                </button>
-                            ))}
-                        </div>
-
-                        <div className="terminal-pill-group">
-                            {SCALES.map((mode) => (
-                                <button
-                                    key={mode}
-                                    type="button"
-                                    data-testid={`terminal-scale-${mode}`}
-                                    aria-pressed={prefs.scaleMode === mode}
-                                    className={`terminal-pill${prefs.scaleMode === mode ? ' active' : ''}`}
-                                    onClick={() => updatePrefs({ scaleMode: mode })}
-                                >
-                                    {scaleLabels[mode]}
-                                </button>
-                            ))}
-                        </div>
+                {!loading && error && (
+                    <div className="terminal-chart-state error" role="alert">
+                        <p>{error}</p>
+                        <button
+                            type="button"
+                            className="terminal-retry-btn"
+                            data-testid="terminal-retry-btn"
+                            onClick={handleRefreshOrRetry}
+                        >
+                            {t.terminalRetry}
+                        </button>
                     </div>
+                )}
 
-                    <div className="terminal-controls-row">
-                        <div className="terminal-pill-group terminal-range-scroll">
-                            {RANGES.map((r) => (
-                                <button
-                                    key={r}
-                                    type="button"
-                                    data-testid={`terminal-range-${r}`}
-                                    aria-pressed={prefs.range === r}
-                                    className={`terminal-pill${prefs.range === r ? ' active' : ''}`}
-                                    onClick={() => updatePrefs({ range: r })}
-                                >
-                                    {r}
-                                </button>
-                            ))}
-                        </div>
-
-                        <div className="terminal-mode-actions">
-                            <button
-                                type="button"
-                                className="terminal-mode-chip"
-                                data-testid="terminal-color-toggle"
-                                aria-pressed={colorScheme === 'tw'}
-                                onClick={handleToggleColorScheme}
-                            >
-                                {colorScheme === 'tw' ? t.heatmapColorTW : t.heatmapColorIntl}
-                            </button>
-
-                            {matchedHolding && (
-                                <button
-                                    type="button"
-                                    className={`terminal-mode-chip${prefs.showCostLine && !hideValues ? ' active' : ''}`}
-                                    data-testid="terminal-cost-line-toggle"
-                                    aria-pressed={prefs.showCostLine && !hideValues}
-                                    disabled={hideValues}
-                                    onClick={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
-                                >
-                                    {t.terminalCostLine}
-                                </button>
-                            )}
-                        </div>
-                    </div>
-                </div>
-
-                {/* Candlestick Chart Area */}
-                <div className="terminal-chart-card">
-                    {loading && (
-                        <div className="terminal-chart-state" role="status">
-                            <div className="spinner" />
-                            <span>{t.terminalLoading}</span>
-                        </div>
-                    )}
-
-                    {!loading && error && (
-                        <div className="terminal-chart-state error" role="alert">
-                            <p>{error}</p>
-                            <button
-                                type="button"
-                                className="terminal-retry-btn"
-                                data-testid="terminal-retry-btn"
-                                onClick={handleRefreshOrRetry}
-                            >
-                                {t.terminalRetry}
-                            </button>
-                        </div>
-                    )}
-
-                    {!loading && !error && bars.length > 0 && (
-                        <TerminalChart
-                            symbol={currentSymbolKey}
-                            bars={bars}
-                            range={prefs.range}
-                            timeframe={prefs.timeframe}
-                            scaleMode={prefs.scaleMode}
-                            colorScheme={colorScheme}
-                            avgCost={matchedHolding?.cost ?? null}
-                            showCostLine={prefs.showCostLine}
-                            hideValues={hideValues}
-                            language={language}
-                        />
-                    )}
-                </div>
+                {!loading && !error && bars.length > 0 && (
+                    <TerminalChart
+                        symbol={currentSymbolKey}
+                        bars={bars}
+                        events={events}
+                        timeframe={prefs.timeframe}
+                        scaleMode={prefs.scaleMode}
+                        colorScheme={colorScheme}
+                        avgCost={matchedHolding?.cost ?? null}
+                        showCostLine={prefs.showCostLine}
+                        hideValues={hideValues}
+                        language={language}
+                        indicators={indicators}
+                        isHolding={matchedHolding !== null}
+                        onToggleOverlay={toggleOverlay}
+                        onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
+                    />
+                )}
             </div>
+
+            {/* Bottom Synchronized Sub-Chart Switcher */}
+            <nav className="terminal-sub-bar" data-testid="terminal-sub-bar" aria-label="Sub-chart indicator selector">
+                {SUB_INDICATORS.map((sub) => (
+                    <button
+                        key={sub}
+                        type="button"
+                        data-testid={`terminal-sub-${sub}`}
+                        aria-pressed={indicators.activeSubPane === sub}
+                        className={`terminal-sub-tab${indicators.activeSubPane === sub ? ' active' : ''}`}
+                        onClick={() => selectSubPane(sub)}
+                    >
+                        {subLabels[sub]}
+                    </button>
+                ))}
+            </nav>
+
+            {/* Indicator & Display Parameter Drawer */}
+            <TerminalSettingsDrawer
+                isOpen={isSettingsOpen}
+                onClose={() => setIsSettingsOpen(false)}
+                scaleMode={prefs.scaleMode}
+                onChangeScaleMode={(scaleMode: PriceScaleType) => updatePrefs({ scaleMode })}
+                colorScheme={colorScheme}
+                onToggleColorScheme={handleToggleColorScheme}
+                indicators={indicators}
+                onUpdateIndicators={updateIndicators}
+                language={language}
+            />
 
             {/* Search & Watchlist Modal */}
             {isSearchOpen && typeof document !== 'undefined' && createPortal(

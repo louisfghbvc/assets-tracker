@@ -2,47 +2,62 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TerminalView, type TerminalHolding } from '../TerminalView';
 import * as terminalData from '../../services/terminalData';
+import { loadIndicatorSettings } from '../../utils/terminalIndicators';
 
 vi.mock('../TerminalChart', () => ({
     TerminalChart: ({
         symbol,
         bars,
-        range,
         timeframe,
         scaleMode,
         colorScheme,
         avgCost,
         showCostLine,
         hideValues,
+        indicators,
+        onToggleOverlay,
+        onToggleCostLine,
     }: {
         symbol: string;
         bars: unknown[];
-        range: string;
         timeframe: string;
         scaleMode: string;
         colorScheme: string;
         avgCost?: number | null;
         showCostLine: boolean;
         hideValues: boolean;
+        indicators: { activeSubPane: string; params: { rsiPeriod: number }; overlays: { ma5: boolean } };
+        onToggleOverlay: (k: 'ma5') => void;
+        onToggleCostLine: () => void;
     }) => (
         <div
             data-testid="mock-terminal-chart"
             data-symbol={symbol}
             data-bars={bars.length}
-            data-range={range}
             data-timeframe={timeframe}
             data-scale={scaleMode}
             data-color={colorScheme}
             data-avg-cost={avgCost ?? ''}
             data-show-cost-line={String(showCostLine)}
             data-hide-values={String(hideValues)}
-        />
+            data-sub-pane={indicators.activeSubPane}
+            data-rsi-period={indicators.params.rsiPeriod}
+            data-ma5={String(indicators.overlays.ma5)}
+        >
+            <button type="button" data-testid="overlay-toggle-ma5" onClick={() => onToggleOverlay('ma5')} />
+            <button
+                type="button"
+                data-testid="terminal-cost-line-toggle"
+                disabled={hideValues}
+                onClick={onToggleCostLine}
+            />
+        </div>
     ),
 }));
 
 const SAMPLE_BARS: terminalData.TerminalCandle[] = [
-    { time: '2026-11-20', timestamp: 1795132800, open: 500, high: 520, low: 495, close: 515, volume: 1000 },
-    { time: '2026-11-21', timestamp: 1795219200, open: 515, high: 530, low: 510, close: 528, volume: 1400 },
+    { time: '2026-11-20', chartTime: '2026-11-20', timestamp: 1795132800, open: 500, high: 520, low: 495, close: 515, volume: 1000 },
+    { time: '2026-11-21', chartTime: '2026-11-21', timestamp: 1795219200, open: 515, high: 530, low: 510, close: 528, volume: 1400 },
 ];
 
 const HOLDINGS: TerminalHolding[] = [
@@ -72,7 +87,7 @@ describe('TerminalView', () => {
             fromCache: false,
         });
 
-        render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
+        render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} onClose={vi.fn()} />);
 
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
         expect(fetchSpy).toHaveBeenCalledWith('2330.TW', '1d', { forceRefresh: false });
@@ -108,7 +123,7 @@ describe('TerminalView', () => {
         expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
 
-    it('persists timeframe, range, scale mode, color scheme, and cost line preferences across remounts', async () => {
+    it('switches intraday timeframes, sub-charts, and settings drawer params with persistence and reset', async () => {
         vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
             resolvedSymbol: '2330.TW',
             bars: SAMPLE_BARS,
@@ -116,35 +131,60 @@ describe('TerminalView', () => {
             fromCache: false,
         });
 
-        const { unmount } = render(<TerminalView holdings={HOLDINGS} language="en" hideValues={false} />);
+        const { unmount } = render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
 
-        fireEvent.click(screen.getByTestId('terminal-tf-1wk'));
-        fireEvent.click(screen.getByTestId('terminal-range-1Y'));
+        fireEvent.click(screen.getByTestId('terminal-tf-5m'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+
+        fireEvent.click(screen.getByTestId('terminal-sub-macd'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-ma5'));
+        fireEvent.click(screen.getByTestId('terminal-cost-line-toggle'));
+
+        // Open settings drawer to adjust scale, palette, and RSI period
+        fireEvent.click(screen.getByTestId('terminal-settings-btn'));
+        expect(screen.getByTestId('terminal-settings-drawer')).toBeInTheDocument();
+
         fireEvent.click(screen.getByTestId('terminal-scale-log'));
         fireEvent.click(screen.getByTestId('terminal-color-toggle'));
-        fireEvent.click(screen.getByTestId('terminal-cost-line-toggle'));
+
+        const rsiInput = screen.getByTestId('param-rsi-period') as HTMLInputElement;
+        fireEvent.change(rsiInput, { target: { value: '21' } });
 
         await waitFor(() => {
             const chart = screen.getByTestId('mock-terminal-chart');
-            expect(chart.getAttribute('data-timeframe')).toBe('1wk');
-            expect(chart.getAttribute('data-range')).toBe('1Y');
+            expect(chart.getAttribute('data-timeframe')).toBe('5m');
+            expect(chart.getAttribute('data-sub-pane')).toBe('macd');
+            expect(chart.getAttribute('data-ma5')).toBe('false');
+            expect(chart.getAttribute('data-show-cost-line')).toBe('false');
             expect(chart.getAttribute('data-scale')).toBe('log');
             expect(chart.getAttribute('data-color')).toBe('intl');
-            expect(chart.getAttribute('data-show-cost-line')).toBe('false');
+            expect(chart.getAttribute('data-rsi-period')).toBe('21');
         });
+
+        // Out-of-bounds value shows warning and clamps on blur
+        fireEvent.change(rsiInput, { target: { value: '999' } });
+        expect(rsiInput.getAttribute('aria-invalid')).toBe('true');
+        fireEvent.blur(rsiInput);
+        expect(loadIndicatorSettings().params.rsiPeriod).toBe(100);
 
         unmount();
 
-        render(<TerminalView holdings={HOLDINGS} language="en" hideValues={false} />);
+        render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
 
         const remountedChart = screen.getByTestId('mock-terminal-chart');
-        expect(remountedChart.getAttribute('data-timeframe')).toBe('1wk');
-        expect(remountedChart.getAttribute('data-range')).toBe('1Y');
+        expect(remountedChart.getAttribute('data-timeframe')).toBe('5m');
+        expect(remountedChart.getAttribute('data-sub-pane')).toBe('macd');
         expect(remountedChart.getAttribute('data-scale')).toBe('log');
         expect(remountedChart.getAttribute('data-color')).toBe('intl');
-        expect(remountedChart.getAttribute('data-show-cost-line')).toBe('false');
+        expect(remountedChart.getAttribute('data-rsi-period')).toBe('100');
+
+        // Reset defaults inside drawer
+        fireEvent.click(screen.getByTestId('terminal-settings-btn'));
+        fireEvent.click(screen.getByTestId('terminal-reset-indicators'));
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-rsi-period')).toBe('14');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-ma5')).toBe('true');
     });
 
     it('masks holding cost and disables cost line in Privacy Mode', async () => {

@@ -4,9 +4,11 @@ import {
     DEFAULT_TERMINAL_PREFS,
     DEFAULT_WATCHLIST,
     fetchTerminalCandles,
+    fetchTerminalDividends,
     getFetchRangeForTimeframe,
     getVisibleBarCount,
     inferTerminalMarket,
+    isIntradayTimeframe,
     loadTerminalPreferences,
     loadWatchlist,
     normalizeTerminalSymbol,
@@ -18,6 +20,7 @@ import {
     TERMINAL_WATCHLIST_KEY,
 } from '../terminalData';
 import { priceService } from '../price';
+import * as proxyModule from '../proxy';
 
 describe('terminalData', () => {
     beforeEach(() => {
@@ -90,14 +93,39 @@ describe('terminalData', () => {
             expect(result[1].close).toBe(112);
         });
 
-        it('maps timeframes and ranges cleanly', () => {
+        it('maps timeframes and ranges cleanly including intraday intervals', () => {
+            expect(isIntradayTimeframe('5m')).toBe(true);
+            expect(isIntradayTimeframe('60m')).toBe(true);
+            expect(isIntradayTimeframe('1d')).toBe(false);
+
+            expect(getFetchRangeForTimeframe('5m')).toBe('1mo');
+            expect(getFetchRangeForTimeframe('15m')).toBe('1mo');
+            expect(getFetchRangeForTimeframe('30m')).toBe('1mo');
+            expect(getFetchRangeForTimeframe('60m')).toBe('6mo');
             expect(getFetchRangeForTimeframe('1d')).toBe('5y');
             expect(getFetchRangeForTimeframe('1wk')).toBe('5y');
             expect(getFetchRangeForTimeframe('1mo')).toBe('max');
 
+            expect(getVisibleBarCount('5m', '3M')).toBeNull();
             expect(getVisibleBarCount('1d', '3M')).toBe(66);
             expect(getVisibleBarCount('1wk', '1Y')).toBe(52);
             expect(getVisibleBarCount('1mo', 'ALL')).toBeNull();
+        });
+
+        it('keeps epoch chartTime and deduplicates by timestamp for intraday timeframes', () => {
+            const t1 = 1796950800;
+            const t2 = 1796951100;
+            const result = sanitizeCandles([
+                { time: t2, open: 2010, high: 2020, low: 2005, close: 2015, volume: 400 },
+                { time: t1, open: 2000, high: 2012, low: 1998, close: 2010, volume: 300 },
+                { time: t1, open: 2000, high: 2014, low: 1999, close: 2011, volume: 350 },
+            ], '5m');
+
+            expect(result).toHaveLength(2);
+            expect(result[0].chartTime).toBe(t1);
+            expect(result[0].close).toBe(2011);
+            expect(result[1].chartTime).toBe(t2);
+            expect(result[0].time).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
         });
     });
 
@@ -145,6 +173,31 @@ describe('terminalData', () => {
             await expect(fetchTerminalCandles('UNKNOWN_SYM', '1d')).rejects.toThrow(
                 /No historical data found for UNKNOWN_SYM/,
             );
+        });
+
+        it('parses best-effort dividend events and degrades cleanly on failure', async () => {
+            const divSpy = vi.spyOn(proxyModule, 'fetchViaProxy').mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    chart: {
+                        result: [{
+                            events: {
+                                dividends: {
+                                    '1760000000': { amount: 4.5, date: Math.floor(Date.UTC(2026, 8, 15) / 1000) },
+                                },
+                            },
+                        }],
+                    },
+                }),
+            } as unknown as Response);
+
+            const events = await fetchTerminalDividends('2330.TW', '5y');
+            expect(divSpy).toHaveBeenCalled();
+            expect(events).toHaveLength(1);
+            expect(events[0].time).toBe('2026-09-15');
+            expect(events[0].amount).toBe(4.5);
+
+            expect(await fetchTerminalDividends('^TWII', '5y')).toEqual([]);
         });
     });
 
