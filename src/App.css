@@ -20,20 +20,21 @@ body {
 .app-container {
   max-width: 500px;
   margin: 0 auto;
-  padding: 32px var(--spacing-fluid) 120px;
+  padding: calc(32px + env(safe-area-inset-top, 0px)) var(--spacing-fluid) calc(120px + env(safe-area-inset-bottom, 0px));
   min-height: 100vh;
   position: relative;
 }
 
 @media (max-width: 480px) {
   .app-container {
-    padding-bottom: 140px;
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   }
 }
 
 @media (max-width: 400px) {
   .app-container {
-    padding-bottom: 140px;
+    padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -190,6 +191,10 @@ body {
   .action-btn svg {
     width: 18px;
     height: 18px;
+  }
+
+  .header-top [data-hint]::after {
+    display: none;
   }
 }
 
@@ -1273,7 +1278,7 @@ body {
 
 @media (max-width: 480px) {
   .tab-bar {
-    bottom: 16px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     width: calc(100% - 32px);
     border-radius: 20px;
     padding: 6px 4px;
@@ -3075,7 +3080,7 @@ input:focus {
   height: 100%;
   min-height: 0;
   max-height: 100%;
-  padding: 8px 10px max(8px, env(safe-area-inset-bottom, 8px));
+  padding: calc(8px + env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 10px)) max(8px, env(safe-area-inset-bottom, 8px)) max(10px, env(safe-area-inset-left, 10px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3087,7 +3092,7 @@ input:focus {
   .app-container.terminal-active.terminal-immersive {
     max-width: 960px;
     margin: 0 auto;
-    padding: 12px 18px 12px;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 18px max(12px, env(safe-area-inset-bottom, 12px));
   }
 }
 
@@ -3728,6 +3733,7 @@ input:focus {
     max-width: 100% !important;
     border-radius: 20px 20px 0 0 !important;
     max-height: 82vh !important;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
