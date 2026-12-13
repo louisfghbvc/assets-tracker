@@ -379,4 +379,30 @@ describe('App', () => {
         expect(document.querySelector('.balance-section')).toBeNull();
         expect(screen.getByTestId('privacy-toggle')).toBeInTheDocument();
     });
+
+    it('opens Terminal directly when clicking asset card unit price and does not open legacy chart modal', () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('app_language', 'en');
+        const mockAssets = [
+            { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' }
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+            { time: 1795132800, open: 180, high: 188, low: 179, close: 185, volume: 10000 },
+        ]);
+
+        render(<App />);
+
+        fireEvent.click(screen.getByTestId('open-terminal-price-AAPL'));
+
+        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
+        expect(document.querySelector('.chart-modal')).toBeNull();
+    });
 });

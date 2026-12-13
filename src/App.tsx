@@ -41,7 +41,6 @@ import AddAssetModal from "./components/AddAssetModal";
 import EditAssetModal from "./components/EditAssetModal";
 import SellAssetModal from "./components/SellAssetModal";
 import { translations, Language } from "./translations";
-import { PriceChart } from "./components/PriceChart";
 import { historyService } from "./services/history";
 import { TrendChart } from "./components/TrendChart";
 import { AnnualHeatmap } from "./components/AnnualHeatmap";
@@ -126,7 +125,6 @@ function App() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<any>(null);
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
-  const [chartAsset, setChartAsset] = useState<any | null>(null);
 
   const [activeTab, setActiveTab] = useState<'assets' | 'terminal' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
   const [terminalSymbol, setTerminalSymbol] = useState<string | null>(null);
@@ -727,7 +725,6 @@ function App() {
 
   const openInTerminal = (symbol: string) => {
     setTerminalSymbol(symbol);
-    setChartAsset(null);
     setActiveTab('terminal');
   };
 
@@ -982,13 +979,14 @@ function App() {
                         </div>
                         <p
                           className="market-per-unit clickable"
+                          data-testid={`open-terminal-price-${asset.symbol}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setChartAsset(asset);
+                            openInTerminal(asset.symbol);
                           }}
-                          title={t('viewChart' as any)}
+                          title={t('openInTerminal')}
                         >
-                          <BarChart2 size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
+                          <CandlestickChart size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
                           {displayValue(asset.currentPrice || 0, '$')} {t('perUnit')}
                         </p>
                       </div>
@@ -1675,48 +1673,6 @@ function App() {
           </div>
         )
       }
-
-      {/* Chart Modal */}
-      {chartAsset && (
-        <div className="modal-overlay" onClick={() => setChartAsset(null)}>
-          <div className="modal-content chart-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <AssetLogo symbol={chartAsset.symbol} market={chartAsset.market} fallbackIcon={<TrendingUp size={24} />} />
-                <div>
-                  <h3 style={{ margin: 0 }}>{chartAsset.name}</h3>
-                  <p style={{ margin: 0, fontSize: '0.8rem', opacity: 0.6 }}>{chartAsset.symbol}</p>
-                </div>
-              </div>
-              <button className="close-btn" onClick={() => setChartAsset(null)}>✕</button>
-            </div>
-            <div className="modal-body">
-              <PriceChart symbol={chartAsset.symbol} darkMode={true} language={language} />
-
-              <div className="chart-info-footer">
-                <div className="footer-stat">
-                  <span className="label">{t('currentPrice' as any)}</span>
-                  <span className="value">{displayValue(chartAsset.currentPrice, '$')}</span>
-                </div>
-                <div className="footer-stat">
-                  <span className="label">{t('profit' as any)}</span>
-                  <span className={`value ${chartAsset.profit >= 0 ? 'positive' : 'negative'}`}>
-                    {displayValue(Math.abs(chartAsset.profit), chartAsset.profit >= 0 ? '+$' : '$')} ({chartAsset.profitPercent.toFixed(1)}%)
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="open-terminal-btn"
-                onClick={() => openInTerminal(chartAsset.symbol)}
-              >
-                <CandlestickChart size={16} />
-                <span>{t('openInTerminal')}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div >
   );
 }
