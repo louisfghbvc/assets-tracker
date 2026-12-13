@@ -5,10 +5,14 @@ import { priceService, type CandleData } from './price';
 import { fetchViaProxy } from './proxy';
 import { searchService } from './search';
 
-export type TerminalTimeframe = '1d' | '1wk' | '1mo';
+export type TerminalTimeframe = '5m' | '15m' | '30m' | '60m' | '1d' | '1wk' | '1mo';
 export type TerminalRange = '1M' | '3M' | '6M' | '1Y' | '3Y' | 'ALL';
 export type PriceScaleType = 'normal' | 'percent' | 'log';
 export type TerminalMarket = 'TW' | 'US' | 'Crypto' | 'Index';
+
+export function isIntradayTimeframe(tf: TerminalTimeframe): boolean {
+    return tf === '5m' || tf === '15m' || tf === '30m' || tf === '60m';
+}
 
 export interface WatchlistItem {
     symbol: string;
@@ -26,6 +30,7 @@ export interface TerminalPreferences {
 
 export interface TerminalCandle {
     time: string;
+    chartTime: string | number;
     timestamp: number;
     open: number;
     high: number;
@@ -34,9 +39,16 @@ export interface TerminalCandle {
     volume: number;
 }
 
+export interface TerminalDividendEvent {
+    time: string;
+    timestamp: number;
+    amount: number;
+}
+
 export interface TerminalSeriesResult {
     resolvedSymbol: string;
     bars: TerminalCandle[];
+    events?: TerminalDividendEvent[];
     fetchedAt: number;
     fromCache: boolean;
 }
@@ -166,10 +178,19 @@ export function inferTerminalMarket(symbol: string): TerminalMarket {
     return 'US';
 }
 
-export function sanitizeCandles(raw: CandleData[]): TerminalCandle[] {
+function formatIntradayLabel(timestampSec: number): string {
+    const d = new Date(timestampSec * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function sanitizeCandles(
+    raw: CandleData[],
+    timeframe: TerminalTimeframe = '1d',
+): TerminalCandle[] {
     if (!Array.isArray(raw) || raw.length === 0) return [];
 
-    const byDate = new Map<string, TerminalCandle>();
+    const intraday = isIntradayTimeframe(timeframe);
     const valid = raw
         .filter((bar) => (
             bar != null
@@ -186,10 +207,30 @@ export function sanitizeCandles(raw: CandleData[]): TerminalCandle[] {
         .slice()
         .sort((left, right) => left.time - right.time);
 
+    if (intraday) {
+        const byEpoch = new Map<number, TerminalCandle>();
+        for (const bar of valid) {
+            const epoch = Math.floor(bar.time);
+            byEpoch.set(epoch, {
+                time: formatIntradayLabel(epoch),
+                chartTime: epoch,
+                timestamp: epoch,
+                open: bar.open,
+                high: Math.max(bar.high, bar.open, bar.close),
+                low: Math.min(bar.low, bar.open, bar.close),
+                close: bar.close,
+                volume: Number.isFinite(bar.volume) && bar.volume >= 0 ? bar.volume : 0,
+            });
+        }
+        return Array.from(byEpoch.values()).sort((left, right) => left.timestamp - right.timestamp);
+    }
+
+    const byDate = new Map<string, TerminalCandle>();
     for (const bar of valid) {
         const time = new Date(bar.time * 1000).toISOString().slice(0, 10);
         byDate.set(time, {
             time,
+            chartTime: time,
             timestamp: bar.time,
             open: bar.open,
             high: Math.max(bar.high, bar.open, bar.close),
@@ -203,19 +244,59 @@ export function sanitizeCandles(raw: CandleData[]): TerminalCandle[] {
 }
 
 export function getFetchRangeForTimeframe(timeframe: TerminalTimeframe): string {
+    if (timeframe === '5m' || timeframe === '15m' || timeframe === '30m') return '1mo';
+    if (timeframe === '60m') return '6mo';
     if (timeframe === '1mo') return 'max';
     return '5y';
 }
 
-const VISIBLE_BAR_MAP: Record<TerminalTimeframe, Record<Exclude<TerminalRange, 'ALL'>, number>> = {
+const VISIBLE_BAR_MAP: Record<'1d' | '1wk' | '1mo', Record<Exclude<TerminalRange, 'ALL'>, number>> = {
     '1d': { '1M': 22, '3M': 66, '6M': 140, '1Y': 260, '3Y': 750 },
     '1wk': { '1M': 5, '3M': 13, '6M': 26, '1Y': 52, '3Y': 156 },
     '1mo': { '1M': 3, '3M': 6, '6M': 12, '1Y': 12, '3Y': 36 },
 };
 
 export function getVisibleBarCount(timeframe: TerminalTimeframe, range: TerminalRange): number | null {
-    if (range === 'ALL') return null;
+    if (range === 'ALL' || (timeframe !== '1d' && timeframe !== '1wk' && timeframe !== '1mo')) {
+        return null;
+    }
     return VISIBLE_BAR_MAP[timeframe][range] ?? null;
+}
+
+export async function fetchTerminalDividends(
+    resolvedSymbol: string,
+    fetchRange: string,
+): Promise<TerminalDividendEvent[]> {
+    if (
+        !resolvedSymbol
+        || resolvedSymbol.startsWith('^')
+        || resolvedSymbol.endsWith('-USD')
+        || resolvedSymbol.endsWith('-USDT')
+    ) {
+        return [];
+    }
+
+    try {
+        const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(resolvedSymbol)}?interval=1d&range=${fetchRange}&events=div`;
+        const workerRes = await fetchViaProxy(url, 4000);
+        if (!workerRes || !workerRes.ok) return [];
+        const json = await workerRes.json();
+        const dividendsMap = json?.chart?.result?.[0]?.events?.dividends;
+        if (!dividendsMap || typeof dividendsMap !== 'object') return [];
+
+        const byDate = new Map<string, TerminalDividendEvent>();
+        for (const rawItem of Object.values(dividendsMap) as Array<{ amount?: number; date?: number }>) {
+            const amount = Number(rawItem?.amount);
+            const dateSec = Number(rawItem?.date);
+            if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(dateSec)) continue;
+            const time = new Date(dateSec * 1000).toISOString().slice(0, 10);
+            byDate.set(time, { time, timestamp: dateSec, amount });
+        }
+
+        return Array.from(byDate.values()).sort((a, b) => a.time.localeCompare(b.time));
+    } catch {
+        return [];
+    }
 }
 
 interface CacheEntry {
@@ -262,7 +343,7 @@ export async function fetchTerminalCandles(
     for (const candidate of candidates) {
         try {
             const rawBars = await priceService.fetchHistory(candidate, fetchRange, timeframe);
-            const sanitized = sanitizeCandles(rawBars);
+            const sanitized = sanitizeCandles(rawBars, timeframe);
             if (sanitized.length > 0) {
                 resolvedSymbol = candidate;
                 bars = sanitized;
@@ -278,9 +359,14 @@ export async function fetchTerminalCandles(
         throw new Error(`No historical data found for ${normalized}${reason}`);
     }
 
+    const events = !isIntradayTimeframe(timeframe)
+        ? await fetchTerminalDividends(resolvedSymbol, fetchRange)
+        : [];
+
     const result: TerminalSeriesResult = {
         resolvedSymbol,
         bars,
+        events,
         fetchedAt: now,
         fromCache: false,
     };
@@ -425,7 +511,13 @@ export function loadTerminalPreferences(): TerminalPreferences {
         if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_TERMINAL_PREFS };
 
         const timeframe: TerminalTimeframe =
-            parsed.timeframe === '1d' || parsed.timeframe === '1wk' || parsed.timeframe === '1mo'
+            parsed.timeframe === '5m'
+            || parsed.timeframe === '15m'
+            || parsed.timeframe === '30m'
+            || parsed.timeframe === '60m'
+            || parsed.timeframe === '1d'
+            || parsed.timeframe === '1wk'
+            || parsed.timeframe === '1mo'
                 ? parsed.timeframe
                 : DEFAULT_TERMINAL_PREFS.timeframe;
         const range: TerminalRange =

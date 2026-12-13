@@ -404,5 +404,12 @@ describe('App', () => {
         expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.chart-modal')).toBeNull();
+        expect(document.querySelector('.tab-bar')).toBeNull();
+        expect(document.querySelector('header.header')).toBeNull();
+
+        fireEvent.click(screen.getByTestId('terminal-close-btn'));
+        expect(screen.queryByTestId('terminal-view')).toBeNull();
+        expect(document.querySelector('.tab-bar')).not.toBeNull();
+        expect(screen.getByTestId('tab-assets')).toHaveClass('active');
     });
 });

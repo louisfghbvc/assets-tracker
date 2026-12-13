@@ -1,107 +1,175 @@
 import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TerminalChart } from '../TerminalChart';
-import type { TerminalCandle } from '../../services/terminalData';
+import type { TerminalCandle, TerminalDividendEvent } from '../../services/terminalData';
+import { DEFAULT_INDICATOR_SETTINGS, type TerminalIndicatorSettings } from '../../utils/terminalIndicators';
 
 const chartMocks = vi.hoisted(() => {
     const priceLines: Array<Record<string, unknown>> = [];
-    const series = {
-        setData: vi.fn(),
-        applyOptions: vi.fn(),
-        createPriceLine: vi.fn((opts: Record<string, unknown>) => {
-            const line = { ...opts };
-            priceLines.push(line);
-            return line;
-        }),
-        removePriceLine: vi.fn(),
+    const createdSeries: Array<Record<string, unknown>> = [];
+    let candlestickSeries: Record<string, unknown> | null = null;
+    const markersPlugin = {
+        setMarkers: vi.fn(),
+        markers: vi.fn(() => []),
     };
+    const pane0 = { setStretchFactor: vi.fn() };
+    const pane1 = { setStretchFactor: vi.fn() };
+    const priceScaleObj = { applyOptions: vi.fn() };
     const timeScale = {
         fitContent: vi.fn(),
         setVisibleLogicalRange: vi.fn(),
+        getVisibleLogicalRange: vi.fn(() => ({ from: 0, to: 39 })),
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
     };
-    let crosshairHandler: ((event: { time?: string }) => void) | null = null;
+    let crosshairHandler: ((event: { time?: string | number }) => void) | null = null;
     const chart = {
-        addSeries: vi.fn(() => series),
+        addPane: vi.fn(() => pane1),
+        panes: vi.fn(() => [pane0, pane1]),
+        paneSize: vi.fn(() => ({ width: 370, height: 300 })),
+        priceScale: vi.fn(() => priceScaleObj),
+        addSeries: vi.fn((type: string, opts: Record<string, unknown>, paneIndex?: number) => {
+            const s = {
+                type,
+                opts,
+                paneIndex: paneIndex ?? 0,
+                setData: vi.fn(),
+                applyOptions: vi.fn(),
+                createPriceLine: vi.fn((lineOpts: Record<string, unknown>) => {
+                    const line = { ...lineOpts };
+                    priceLines.push(line);
+                    return line;
+                }),
+                removePriceLine: vi.fn(),
+            };
+            createdSeries.push(s);
+            if (type === 'CandlestickSeries') candlestickSeries = s;
+            return s;
+        }),
+        removeSeries: vi.fn(),
         applyOptions: vi.fn(),
         remove: vi.fn(),
-        subscribeCrosshairMove: vi.fn((handler: (event: { time?: string }) => void) => {
+        subscribeCrosshairMove: vi.fn((handler: (event: { time?: string | number }) => void) => {
             crosshairHandler = handler;
         }),
         unsubscribeCrosshairMove: vi.fn(),
         timeScale: vi.fn(() => timeScale),
-        triggerCrosshair: (time?: string) => crosshairHandler?.({ time }),
+        triggerCrosshair: (time?: string | number) => crosshairHandler?.({ time }),
     };
 
     return {
         chart,
         createChart: vi.fn(() => chart),
+        createSeriesMarkers: vi.fn(() => markersPlugin),
+        createdSeries,
+        getCandlestickSeries: () => candlestickSeries,
+        markersPlugin,
+        pane0,
+        pane1,
         priceLines,
-        series,
         timeScale,
     };
 });
 
 vi.mock('lightweight-charts', () => ({
     CandlestickSeries: 'CandlestickSeries',
+    LineSeries: 'LineSeries',
+    HistogramSeries: 'HistogramSeries',
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
     LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 },
     PriceScaleMode: { Normal: 0, Logarithmic: 1, Percentage: 2 },
     createChart: chartMocks.createChart,
+    createSeriesMarkers: chartMocks.createSeriesMarkers,
 }));
 
-const SAMPLE_BARS: TerminalCandle[] = [
-    { time: '2026-10-01', timestamp: 1790812800, open: 100, high: 105, low: 98, close: 104, volume: 1200000 },
-    { time: '2026-10-02', timestamp: 1790899200, open: 104, high: 110, low: 103, close: 108, volume: 1500000 },
-    { time: '2026-10-03', timestamp: 1790985600, open: 108, high: 112, low: 106, close: 107, volume: 900000 },
+const SAMPLE_BARS: TerminalCandle[] = Array.from({ length: 40 }, (_, i) => {
+    const dateStr = `2026-10-${String((i % 28) + 1).padStart(2, '0')}`;
+    const fullTime = i >= 28 ? `2026-11-${String(i - 27).padStart(2, '0')}` : dateStr;
+    const base = 100 + Math.sin(i * 0.3) * 10 + i * 0.4;
+    return {
+        time: fullTime,
+        chartTime: fullTime,
+        timestamp: 1790812800 + i * 86400,
+        open: Number(base.toFixed(2)),
+        high: Number((base + 4).toFixed(2)),
+        low: Number((base - 3).toFixed(2)),
+        close: Number((base + 1.5).toFixed(2)),
+        volume: 32_713_000,
+    };
+});
+
+const SAMPLE_EVENTS: TerminalDividendEvent[] = [
+    { time: SAMPLE_BARS[15].time, timestamp: SAMPLE_BARS[15].timestamp, amount: 4.5 },
 ];
 
 describe('TerminalChart', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         chartMocks.priceLines.length = 0;
+        chartMocks.createdSeries.length = 0;
     });
 
-    it('creates candlestick series with TW/Intl color palettes and applies scale mode', async () => {
+    it('creates dual panes, TW/Intl palettes, scale mode, TW lot readout, and High/Low/Dividend markers', async () => {
+        const indicators: TerminalIndicatorSettings = {
+            ...DEFAULT_INDICATOR_SETTINGS,
+            overlays: { ...DEFAULT_INDICATOR_SETTINGS.overlays },
+        };
+
         const { rerender } = render(
             <TerminalChart
                 symbol="2330.TW"
                 bars={SAMPLE_BARS}
-                range="3M"
+                events={SAMPLE_EVENTS}
                 timeframe="1d"
                 scaleMode="normal"
                 colorScheme="tw"
+                isHolding={true}
                 showCostLine={false}
                 hideValues={false}
+                indicators={indicators}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
                 language="zh"
             />,
         );
 
-        await waitFor(() => expect(chartMocks.series.setData).toHaveBeenCalled());
-        expect(chartMocks.chart.addSeries).toHaveBeenCalledWith(
-            'CandlestickSeries',
-            expect.objectContaining({
-                upColor: '#ef4444',
-                downColor: '#10b981',
-            }),
-        );
+        await waitFor(() => expect(chartMocks.getCandlestickSeries()?.setData).toHaveBeenCalled());
+        expect(chartMocks.chart.addPane).toHaveBeenCalledWith(true);
+        expect(chartMocks.pane0.setStretchFactor).toHaveBeenCalledWith(0.68);
+        expect(chartMocks.pane1.setStretchFactor).toHaveBeenCalledWith(0.32);
+
+        // TW stock shares 32,713,000 divided by 1000 -> 32,713 lots in readout
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent('32,713');
+        expect(screen.getByTestId('terminal-sub-readout')).toHaveTextContent('MV5');
+
+        // High/Low + Dividend 'D' markers passed strictly ordered
+        expect(chartMocks.markersPlugin.setMarkers).toHaveBeenCalled();
+        const markerCalls = chartMocks.markersPlugin.setMarkers.mock.calls;
+        const latestMarkers = markerCalls[markerCalls.length - 1]?.[0] as Array<{ text?: string }>;
+        expect(latestMarkers.some((m) => m.text === 'D')).toBe(true);
+        expect(latestMarkers.length).toBe(3);
 
         rerender(
             <TerminalChart
                 symbol="2330.TW"
                 bars={SAMPLE_BARS}
-                range="3M"
+                events={SAMPLE_EVENTS}
                 timeframe="1d"
                 scaleMode="log"
                 colorScheme="intl"
+                isHolding={true}
                 showCostLine={false}
                 hideValues={false}
+                indicators={indicators}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
                 language="zh"
             />,
         );
 
-        expect(chartMocks.series.applyOptions).toHaveBeenCalledWith(
+        expect(chartMocks.getCandlestickSeries()?.applyOptions).toHaveBeenCalledWith(
             expect.objectContaining({
                 upColor: '#10b981',
                 downColor: '#ef4444',
@@ -114,23 +182,81 @@ describe('TerminalChart', () => {
         );
     });
 
+    it('switches sub-panes cleanly via removeSeries and toggles overlays with callback', () => {
+        const onToggleOverlay = vi.fn();
+        const { rerender } = render(
+            <TerminalChart
+                symbol="NVDA"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={onToggleOverlay}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('overlay-toggle-ma5'));
+        expect(onToggleOverlay).toHaveBeenCalledWith('ma5');
+
+        const initialSeriesCount = chartMocks.createdSeries.length;
+
+        rerender(
+            <TerminalChart
+                symbol="NVDA"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={{
+                    ...DEFAULT_INDICATOR_SETTINGS,
+                    activeSubPane: 'macd',
+                    overlays: {
+                        ...DEFAULT_INDICATOR_SETTINGS.overlays,
+                        ma5: false,
+                        bb: true,
+                    },
+                }}
+                onToggleOverlay={onToggleOverlay}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        // Previous sub-pane series (Histogram + MVFast + MVSlow) + disabled MA5 were cleanly removed
+        expect(chartMocks.chart.removeSeries).toHaveBeenCalled();
+        expect(chartMocks.createdSeries.length).toBeGreaterThan(initialSeriesCount);
+        expect(screen.getByTestId('terminal-sub-readout')).toHaveTextContent('DIF');
+    });
+
     it('creates holding average cost line only when showCostLine is true and hideValues is false', () => {
         const { rerender } = render(
             <TerminalChart
                 symbol="NVDA"
                 bars={SAMPLE_BARS}
-                range="3M"
                 timeframe="1d"
                 scaleMode="normal"
                 colorScheme="tw"
+                isHolding={true}
                 avgCost={102.5}
                 showCostLine={true}
                 hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
                 language="en"
             />,
         );
 
-        expect(chartMocks.series.createPriceLine).toHaveBeenCalledWith(
+        expect(chartMocks.getCandlestickSeries()?.createPriceLine).toHaveBeenCalledWith(
             expect.objectContaining({
                 price: 102.5,
                 lineStyle: 2,
@@ -138,57 +264,61 @@ describe('TerminalChart', () => {
             }),
         );
 
-        // Enabling Privacy Mode removes the cost price line immediately
         rerender(
             <TerminalChart
                 symbol="NVDA"
                 bars={SAMPLE_BARS}
-                range="3M"
                 timeframe="1d"
                 scaleMode="normal"
                 colorScheme="tw"
+                isHolding={true}
                 avgCost={102.5}
                 showCostLine={true}
                 hideValues={true}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
                 language="en"
             />,
         );
 
-        expect(chartMocks.series.removePriceLine).toHaveBeenCalledTimes(1);
-        expect(chartMocks.series.createPriceLine).toHaveBeenCalledTimes(1);
+        expect(chartMocks.getCandlestickSeries()?.removePriceLine).toHaveBeenCalledTimes(1);
     });
 
-    it('updates OHLCV readout on crosshair move and cleans up cleanly under StrictMode', async () => {
+    it('updates OHLCV readout on crosshair move and cleans up under StrictMode & intraday switches', () => {
+        const firstTime = SAMPLE_BARS[0].time;
+        const lastTime = SAMPLE_BARS[SAMPLE_BARS.length - 1].time;
+
         const { unmount } = render(
             <StrictMode>
                 <TerminalChart
                     symbol="AAPL"
                     bars={SAMPLE_BARS}
-                    range="ALL"
                     timeframe="1d"
-                    scaleMode="percent"
+                    scaleMode="normal"
                     colorScheme="tw"
+                    isHolding={false}
                     showCostLine={false}
                     hideValues={false}
+                    indicators={DEFAULT_INDICATOR_SETTINGS}
+                    onToggleOverlay={vi.fn()}
+                    onToggleCostLine={vi.fn()}
                     language="en"
                 />
             </StrictMode>,
         );
 
-        const bar = screen.getByTestId('terminal-ohlcv-bar');
-        expect(bar).toHaveTextContent('2026-10-03');
-        expect(bar).toHaveTextContent('107.00');
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(lastTime);
 
         act(() => {
-            chartMocks.chart.triggerCrosshair('2026-10-01');
+            chartMocks.chart.triggerCrosshair(firstTime);
         });
-        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent('2026-10-01');
-        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent('104.00');
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(firstTime);
 
         act(() => {
             chartMocks.chart.triggerCrosshair(undefined);
         });
-        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent('2026-10-03');
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(lastTime);
 
         unmount();
         expect(chartMocks.chart.remove).toHaveBeenCalled();

@@ -127,6 +127,7 @@ function App() {
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'assets' | 'terminal' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
+  const previousTabRef = useRef<'assets' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
   const [terminalSymbol, setTerminalSymbol] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [marketFilter, setMarketFilter] = useState<string | null>(null);
@@ -724,6 +725,9 @@ function App() {
   );
 
   const openInTerminal = (symbol: string) => {
+    if (activeTab !== 'terminal') {
+      previousTabRef.current = activeTab;
+    }
     setTerminalSymbol(symbol);
     setActiveTab('terminal');
   };
@@ -764,113 +768,103 @@ function App() {
   }
 
   return (
-    <div className={`app-container${activeTab === 'terminal' ? ' terminal-active' : ''}`}>
-      {/* Header */}
-      <header className="header animate-fade-in">
-        <div className="header-top">
-          <div className="logo-group">
-            <div className="icon-bg">
-              <GanttChartSquare size={32} color="var(--primary)" />
+    <div className={`app-container${activeTab === 'terminal' ? ' terminal-active terminal-immersive' : ''}`}>
+      {/* Header (hidden in immersive Terminal mode) */}
+      {activeTab !== 'terminal' && (
+        <header className="header animate-fade-in">
+          <div className="header-top">
+            <div className="logo-group">
+              <div className="icon-bg">
+                <GanttChartSquare size={32} color="var(--primary)" />
+              </div>
+              <span>AssetTracker</span>
             </div>
-            <span>AssetTracker</span>
+            <div className="header-actions">
+              {exchangeRate > 1 && (
+                <span className="exchange-rate-badge">{t('exchangeRate')} USD/TWD: {exchangeRate.toFixed(2)}</span>
+              )}
+              {/* syncStatus moved to root for Toast positioning */}
+              <button className="action-btn lang-btn active" onClick={toggleLanguage} data-hint={language === 'zh' ? 'Switch to English' : '切換至中文'}>
+                <span style={{ fontWeight: 800, fontSize: '0.8rem' }}>{language === 'zh' ? '中文' : 'EN'}</span>
+              </button>
+              <button className="action-btn" onClick={handleCloudUpload} data-hint={t('backupToCloud')}>
+                <CloudUpload size={24} />
+              </button>
+              <button className="action-btn" onClick={handleCloudDownload} data-hint={t('restoreFromCloud')}>
+                <CloudDownload size={24} />
+              </button>
+              <button className="action-btn" onClick={handleRefresh} data-hint={t('refreshPrices')}>
+                <RefreshCw size={24} className={isRefreshing ? "spin" : ""} />
+              </button>
+              <button className="action-btn" onClick={openGuide} data-hint={t('userGuide')} data-testid="guide-btn">
+                <HelpCircle size={24} />
+              </button>
+              {userProfile ? (
+                <div
+                  className={`user-profile-badge ${isLoggingOut ? 'confirm-mode' : ''}`}
+                  onClick={() => {
+                    if (isLoggingOut) {
+                      handleLogout();
+                      setIsLoggingOut(false);
+                    } else {
+                      setIsLoggingOut(true);
+                      setTimeout(() => setIsLoggingOut(false), 3000);
+                    }
+                  }}
+                  data-hint={isLoggingOut ? t('confirmLogout') : t('logoutAccount')}
+                >
+                  <img src={userProfile.picture || undefined} alt={userProfile.name} className="user-avatar" referrerPolicy="no-referrer" />
+                  <span className="user-name-text">{isLoggingOut ? t('confirm') : userProfile.name}</span>
+                </div>
+              ) : (
+                /* Fallback if userProfile missing but token exists */
+                <button className="action-btn" onClick={handleLogout}>
+                  <LogOut size={24} />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="header-actions">
-            {exchangeRate > 1 && (
-              <span className="exchange-rate-badge">{t('exchangeRate')} USD/TWD: {exchangeRate.toFixed(2)}</span>
-            )}
-            {activeTab === 'terminal' && (
+
+          <div className="balance-section">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <p className="balance-label">{t('totalBalance')}</p>
               <button
-                className="action-btn"
                 onClick={() => setHideValues(!hideValues)}
                 data-testid="privacy-toggle"
-                aria-label="Privacy toggle"
-              >
-                {hideValues ? <EyeOff size={20} /> : <Eye size={20} />}
-              </button>
-            )}
-            {/* syncStatus moved to root for Toast positioning */}
-            <button className="action-btn lang-btn active" onClick={toggleLanguage} data-hint={language === 'zh' ? 'Switch to English' : '切換至中文'}>
-              <span style={{ fontWeight: 800, fontSize: '0.8rem' }}>{language === 'zh' ? '中文' : 'EN'}</span>
-            </button>
-            <button className="action-btn" onClick={handleCloudUpload} data-hint={t('backupToCloud')}>
-              <CloudUpload size={24} />
-            </button>
-            <button className="action-btn" onClick={handleCloudDownload} data-hint={t('restoreFromCloud')}>
-              <CloudDownload size={24} />
-            </button>
-            <button className="action-btn" onClick={handleRefresh} data-hint={t('refreshPrices')}>
-              <RefreshCw size={24} className={isRefreshing ? "spin" : ""} />
-            </button>
-            <button className="action-btn" onClick={openGuide} data-hint={t('userGuide')} data-testid="guide-btn">
-              <HelpCircle size={24} />
-            </button>
-            {userProfile ? (
-              <div
-                className={`user-profile-badge ${isLoggingOut ? 'confirm-mode' : ''}`}
-                onClick={() => {
-                  if (isLoggingOut) {
-                    handleLogout();
-                    setIsLoggingOut(false);
-                  } else {
-                    setIsLoggingOut(true);
-                    setTimeout(() => setIsLoggingOut(false), 3000);
-                  }
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: '4px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--text-muted)'
                 }}
-                data-hint={isLoggingOut ? t('confirmLogout') : t('logoutAccount')}
               >
-                <img src={userProfile.picture || undefined} alt={userProfile.name} className="user-avatar" referrerPolicy="no-referrer" />
-                <span className="user-name-text">{isLoggingOut ? t('confirm') : userProfile.name}</span>
-              </div>
-            ) : (
-              /* Fallback if userProfile missing but token exists */
-              <button className="action-btn" onClick={handleLogout}>
-                <LogOut size={24} />
+                {hideValues ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
+            </div>
+            <h1 className="balance-amount" data-testid="total-balance">
+              {displayValue(totalBalance, '$')}
+            </h1>
+            <div className="balance-stat">
+              <span className={`stat-value ${Number(balanceChange) >= 0 ? 'positive' : 'negative'}`}>
+                {displayValue(Math.abs(Number(balanceChange)), Number(balanceChange) >= 0 ? '+$' : '$')} ({balanceChangePercent}%)
+              </span>
+              <span className="stat-label">{t('totalProfit')}</span>
+            </div>
+            {totalRealizedGainTWD !== null && (
+              <div className="balance-stat" style={{ marginTop: '4px' }}>
+                <span className={`stat-value ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '0.85em' }}>
+                  {t('realized')} {totalRealizedGainTWD >= 0 ? '+' : ''}{displayValue(totalRealizedGainTWD, '$')} TWD
+                </span>
+                <span className="stat-label" style={{ fontSize: '0.75em' }}>{t('soldLabel')}</span>
+              </div>
             )}
           </div>
-        </div>
-
-        {activeTab !== 'terminal' && (
-        <div className="balance-section">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <p className="balance-label">{t('totalBalance')}</p>
-            <button
-              onClick={() => setHideValues(!hideValues)}
-              data-testid="privacy-toggle"
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: '4px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--text-muted)'
-              }}
-            >
-              {hideValues ? <EyeOff size={18} /> : <Eye size={18} />}
-            </button>
-          </div>
-          <h1 className="balance-amount" data-testid="total-balance">
-            {displayValue(totalBalance, '$')}
-          </h1>
-          <div className="balance-stat">
-            <span className={`stat-value ${Number(balanceChange) >= 0 ? 'positive' : 'negative'}`}>
-              {displayValue(Math.abs(Number(balanceChange)), Number(balanceChange) >= 0 ? '+$' : '$')} ({balanceChangePercent}%)
-            </span>
-            <span className="stat-label">{t('totalProfit')}</span>
-          </div>
-          {totalRealizedGainTWD !== null && (
-            <div className="balance-stat" style={{ marginTop: '4px' }}>
-              <span className={`stat-value ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '0.85em' }}>
-                {t('realized')} {totalRealizedGainTWD >= 0 ? '+' : ''}{displayValue(totalRealizedGainTWD, '$')} TWD
-              </span>
-              <span className="stat-label" style={{ fontSize: '0.75em' }}>{t('soldLabel')}</span>
-            </div>
-          )}
-        </div>
-        )}
-      </header >
+        </header>
+      )}
 
       {/* First-time user banner — shows only on empty portfolio, dismissed with ✕ */}
       {!guideBannerDismissed && (mergedAssets?.length ?? 0) === 0 && hasInitialRefreshed && (
@@ -1578,6 +1572,8 @@ function App() {
           language={language}
           hideValues={hideValues}
           onInitialSymbolConsumed={handleInitialSymbolConsumed}
+          onClose={() => setActiveTab(previousTabRef.current)}
+          onTogglePrivacy={() => setHideValues((v) => !v)}
         />
       )}
 
@@ -1615,33 +1611,42 @@ function App() {
         language={language}
       />
 
-      {/* Tab Bar (for Mobile) */}
-      <nav className="tab-bar">
-        <div data-testid="tab-assets" className={`tab-item ${activeTab === 'assets' ? 'active' : ''}`} onClick={() => setActiveTab('assets')}>
-          <Wallet size={24} />
-          <span className="tab-label">{t('assets')}</span>
-        </div>
-        <div data-testid="tab-terminal" className={`tab-item ${activeTab === 'terminal' ? 'active' : ''}`} onClick={() => setActiveTab('terminal')}>
-          <CandlestickChart size={24} />
-          <span className="tab-label">{t('terminal')}</span>
-        </div>
-        <div data-testid="tab-stats" className={`tab-item ${activeTab === 'stats' ? 'active' : ''}`} onClick={() => setActiveTab('stats')}>
-          <PieChart size={24} />
-          <span className="tab-label">{t('stats')}</span>
-        </div>
-        <div data-testid="tab-trend" className={`tab-item ${activeTab === 'trend' ? 'active' : ''}`} onClick={() => setActiveTab('trend')}>
-          <TrendingUp size={24} />
-          <span className="tab-label">{t('trend')}</span>
-        </div>
-        <div data-testid="tab-performance" className={`tab-item ${activeTab === 'performance' ? 'active' : ''}`} onClick={() => setActiveTab('performance')}>
-          <BarChart2 size={24} />
-          <span className="tab-label">{t('performance')}</span>
-        </div>
-        <div data-testid="tab-settings" className={`tab-item ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}>
-          <GanttChartSquare size={24} />
-          <span className="tab-label">{t('settings')}</span>
-        </div>
-      </nav>
+      {/* Tab Bar (hidden in immersive Terminal mode) */}
+      {activeTab !== 'terminal' && (
+        <nav className="tab-bar">
+          <div data-testid="tab-assets" className={`tab-item ${activeTab === 'assets' ? 'active' : ''}`} onClick={() => setActiveTab('assets')}>
+            <Wallet size={24} />
+            <span className="tab-label">{t('assets')}</span>
+          </div>
+          <div
+            data-testid="tab-terminal"
+            className="tab-item"
+            onClick={() => {
+              previousTabRef.current = activeTab;
+              setActiveTab('terminal');
+            }}
+          >
+            <CandlestickChart size={24} />
+            <span className="tab-label">{t('terminal')}</span>
+          </div>
+          <div data-testid="tab-stats" className={`tab-item ${activeTab === 'stats' ? 'active' : ''}`} onClick={() => setActiveTab('stats')}>
+            <PieChart size={24} />
+            <span className="tab-label">{t('stats')}</span>
+          </div>
+          <div data-testid="tab-trend" className={`tab-item ${activeTab === 'trend' ? 'active' : ''}`} onClick={() => setActiveTab('trend')}>
+            <TrendingUp size={24} />
+            <span className="tab-label">{t('trend')}</span>
+          </div>
+          <div data-testid="tab-performance" className={`tab-item ${activeTab === 'performance' ? 'active' : ''}`} onClick={() => setActiveTab('performance')}>
+            <BarChart2 size={24} />
+            <span className="tab-label">{t('performance')}</span>
+          </div>
+          <div data-testid="tab-settings" className={`tab-item ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')}>
+            <GanttChartSquare size={24} />
+            <span className="tab-label">{t('settings')}</span>
+          </div>
+        </nav>
+      )}
 
       {/* Global Toast Notification - FORCE INLINE STYLES */}
       {
