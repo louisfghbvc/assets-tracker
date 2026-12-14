@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TerminalView, type TerminalHolding } from '../TerminalView';
 import * as terminalData from '../../services/terminalData';
 import { loadIndicatorSettings } from '../../utils/terminalIndicators';
@@ -279,5 +279,101 @@ describe('TerminalView', () => {
         fireEvent.click(screen.getByTestId('terminal-search-btn'));
         fireEvent.click(screen.getByTestId('watchlist-remove-6488.TWO'));
         expect(screen.queryByTestId('ticker-chip-6488.TWO')).toBeNull();
+    });
+
+    it('runs 30s silent refresh during open market hours, updates quote silently, and pauses when toggled or closed', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 10:00 AM Asia/Taipei -> TWSE market open
+            vi.setSystemTime(new Date('2026-12-14T10:00:00+08:00'));
+
+            vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+                resolvedSymbol: '2330.TW',
+                bars: SAMPLE_BARS,
+                fetchedAt: Date.now(),
+                fromCache: false,
+            });
+            const quoteSpy = vi
+                .spyOn(terminalData, 'fetchLatestTerminalQuote')
+                .mockResolvedValueOnce(560)
+                .mockResolvedValueOnce(null);
+            const onLivePriceUpdate = vi.fn();
+
+            render(
+                <TerminalView
+                    holdings={HOLDINGS}
+                    language="zh"
+                    hideValues={false}
+                    onLivePriceUpdate={onLivePriceUpdate}
+                />,
+            );
+
+            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+            const liveToggle = screen.getByTestId('terminal-live-toggle');
+            expect(liveToggle).toHaveTextContent('30s');
+            expect(liveToggle.getAttribute('aria-pressed')).toBe('true');
+
+            // Initial load syncs close price (528)
+            expect(onLivePriceUpdate).toHaveBeenCalledWith('2330.TW', 528);
+
+            // Advance 30s -> triggers silent tick updating quote to 560 without showing loading state
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+
+            expect(quoteSpy).toHaveBeenCalledTimes(1);
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('560.00');
+            expect(screen.queryByRole('status')).toBeNull();
+            expect(onLivePriceUpdate).toHaveBeenCalledWith('2330.TW', 560);
+
+            // Advance another 30s when quote returns null -> keeps 560 untouched without alert
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(quoteSpy).toHaveBeenCalledTimes(2);
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('560.00');
+            expect(screen.queryByRole('alert')).toBeNull();
+
+            // Pause auto-refresh via pill -> persists and stops polling
+            fireEvent.click(liveToggle);
+            expect(liveToggle).toHaveTextContent('暫停');
+            expect(liveToggle.getAttribute('aria-pressed')).toBe('false');
+            expect(terminalData.loadTerminalPreferences().autoRefresh).toBe(false);
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(60_000);
+            });
+            expect(quoteSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('shows Closed state and skips polling outside market hours', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 22:00 Asia/Taipei -> TWSE market closed
+            vi.setSystemTime(new Date('2026-12-14T22:00:00+08:00'));
+
+            vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+                resolvedSymbol: '2330.TW',
+                bars: SAMPLE_BARS,
+                fetchedAt: Date.now(),
+                fromCache: false,
+            });
+            const quoteSpy = vi.spyOn(terminalData, 'fetchLatestTerminalQuote').mockResolvedValue(555);
+
+            render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
+            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+
+            expect(screen.getByTestId('terminal-live-toggle')).toHaveTextContent('休市');
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(quoteSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

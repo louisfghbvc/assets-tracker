@@ -26,6 +26,7 @@ export interface TerminalPreferences {
     scaleMode: PriceScaleType;
     showCostLine: boolean;
     lastSymbol: string | null;
+    autoRefresh: boolean;
 }
 
 export interface TerminalCandle {
@@ -63,6 +64,7 @@ export const DEFAULT_TERMINAL_PREFS: TerminalPreferences = {
     scaleMode: 'normal',
     showCostLine: true,
     lastSymbol: null,
+    autoRefresh: true,
 };
 
 export const DEFAULT_WATCHLIST: WatchlistItem[] = [
@@ -310,6 +312,72 @@ export function clearTerminalCache(): void {
     candleCache.clear();
 }
 
+export function patchBarsWithLivePrice(bars: TerminalCandle[], price: number): TerminalCandle[] {
+    if (bars.length === 0 || !Number.isFinite(price) || price <= 0) {
+        return bars;
+    }
+    const last = bars[bars.length - 1];
+    if (last.close === price && last.high >= price && last.low <= price) {
+        return bars;
+    }
+    return [
+        ...bars.slice(0, -1),
+        {
+            ...last,
+            close: price,
+            high: Math.max(last.high, price),
+            low: Math.min(last.low, price),
+        },
+    ];
+}
+
+export function updateCachedTerminalPrice(
+    resolvedSymbol: string,
+    timeframe: TerminalTimeframe,
+    price: number,
+): void {
+    if (!Number.isFinite(price) || price <= 0) return;
+    const rawTrimmed = resolvedSymbol.trim();
+    const normalized = normalizeTerminalSymbol(rawTrimmed);
+    const cacheKeys = Array.from(
+        new Set([`${rawTrimmed}:${timeframe}`, `${normalized}:${timeframe}`]),
+    );
+    const now = Date.now();
+    const updatedEntries = new Set<CacheEntry>();
+
+    for (const key of cacheKeys) {
+        const entry = candleCache.get(key);
+        if (!entry || updatedEntries.has(entry)) continue;
+        updatedEntries.add(entry);
+        const patchedBars = patchBarsWithLivePrice(entry.result.bars, price);
+        entry.result = {
+            ...entry.result,
+            bars: patchedBars,
+            fetchedAt: now,
+        };
+        entry.expiresAt = now + TERMINAL_CACHE_TTL_MS;
+    }
+}
+
+export async function fetchLatestTerminalQuote(resolvedSymbol: string): Promise<number | null> {
+    const trimmed = (resolvedSymbol || '').trim();
+    if (!trimmed) return null;
+    try {
+        const results = await priceService.fetchPrices([trimmed]);
+        if (!Array.isArray(results) || results.length === 0) return null;
+        const targetUpper = trimmed.toUpperCase();
+        const matched = results.find(
+            (item) => item && (item.symbol.trim().toUpperCase() === targetUpper || symbolsMatch(item.symbol, trimmed)),
+        );
+        if (matched && Number.isFinite(matched.price) && matched.price > 0) {
+            return matched.price;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
 export async function fetchTerminalCandles(
     rawSymbol: string,
     timeframe: TerminalTimeframe,
@@ -541,8 +609,12 @@ export function loadTerminalPreferences(): TerminalPreferences {
             typeof parsed.lastSymbol === 'string' && parsed.lastSymbol.trim()
                 ? normalizeTerminalSymbol(parsed.lastSymbol)
                 : null;
+        const autoRefresh =
+            typeof parsed.autoRefresh === 'boolean'
+                ? parsed.autoRefresh
+                : DEFAULT_TERMINAL_PREFS.autoRefresh;
 
-        return { timeframe, range, scaleMode, showCostLine, lastSymbol };
+        return { timeframe, range, scaleMode, showCostLine, lastSymbol, autoRefresh };
     } catch {
         return { ...DEFAULT_TERMINAL_PREFS };
     }

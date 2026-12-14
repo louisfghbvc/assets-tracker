@@ -464,4 +464,70 @@ describe('TerminalChart', () => {
             expect(screen.queryByTestId('terminal-structure-svg')).toBeNull();
         });
     });
+
+    it('preserves zoom/pan on silent live bar updates for the same symbol/timeframe and resets on switch', () => {
+        const { rerender } = render(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        expect(chartMocks.timeScale.fitContent).toHaveBeenCalledTimes(1);
+
+        // Silent tick: last bar updates without switching symbol or timeframe
+        const patchedBars = [
+            ...SAMPLE_BARS.slice(0, -1),
+            { ...SAMPLE_BARS[SAMPLE_BARS.length - 1], close: 130, high: 130 },
+        ];
+        rerender(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={patchedBars}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        expect(chartMocks.timeScale.fitContent).toHaveBeenCalledTimes(1);
+        expect(chartMocks.getCandlestickSeries()?.setData).toHaveBeenCalledTimes(2);
+
+        // Switching symbol resets zoom cleanly
+        rerender(
+            <TerminalChart
+                symbol="NVDA"
+                bars={patchedBars}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        expect(chartMocks.timeScale.fitContent).toHaveBeenCalledTimes(2);
+    });
 });

@@ -5,6 +5,7 @@ import App from '../App';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { exchangeService } from '../services/exchange';
 import { priceService } from '../services/price';
+import { historyService } from '../services/history';
 import { db } from '../db/database';
 
 // Mock DB hooks
@@ -411,5 +412,73 @@ describe('App', () => {
         expect(screen.queryByTestId('terminal-view')).toBeNull();
         expect(document.querySelector('.tab-bar')).not.toBeNull();
         expect(screen.getByTestId('tab-assets')).toHaveClass('active');
+    });
+
+    it('silently refreshes open-market assets every 30s on Assets tab without exchange/history side effects and pauses in Terminal', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 15:00 Asia/Taipei (02:00 AM America/New_York) -> TW closed, US closed, Crypto open
+            vi.setSystemTime(new Date('2026-12-14T15:00:00+08:00'));
+
+            localStorage.setItem('google_access_token', 'fake-token');
+            localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+            localStorage.setItem('app_language', 'zh');
+            const mockAssets = [
+                { id: 1, symbol: '2330.TW', name: '台積電', market: 'TW', quantity: 1000, currentPrice: 1000, cost: 900, type: 'stock', source: 'manual' },
+                { id: 2, symbol: 'BTC-USDT', name: 'Bitcoin', market: 'Crypto', quantity: 0.5, currentPrice: 80000, cost: 70000, type: 'crypto', source: 'manual' },
+            ];
+            vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+                const key = fn.toString();
+                if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+                if (key.includes('history') || key.includes('History')) return [];
+                if (key.includes('exchangeConfigs')) return [];
+                return mockAssets;
+            });
+            vi.spyOn(db.assets, 'count').mockResolvedValue(0);
+            vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
+            const bulkSpy = vi.spyOn(db.assets, 'bulkUpdate').mockResolvedValue(undefined as any);
+            const fetchPricesSpy = vi
+                .spyOn(priceService, 'fetchPrices')
+                .mockResolvedValue([{ symbol: 'BTC-USDT', price: 82500 }]);
+            const syncExchangeSpy = vi.spyOn(exchangeService, 'syncBalances').mockResolvedValue([] as any);
+            const snapshotSpy = vi.spyOn(historyService, 'saveDailySnapshot').mockResolvedValue(undefined as any);
+            vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+                { time: 1795132800, open: 990, high: 1010, low: 985, close: 1005, volume: 10000 },
+            ]);
+
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            // 30s tick refreshes only open Crypto asset silently
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+
+            expect(fetchPricesSpy).toHaveBeenCalledWith(['BTC-USDT']);
+            expect(bulkSpy).toHaveBeenCalledWith([
+                expect.objectContaining({
+                    key: 2,
+                    changes: expect.objectContaining({ currentPrice: 82500 }),
+                }),
+            ]);
+            expect(syncExchangeSpy).not.toHaveBeenCalled();
+            expect(snapshotSpy).not.toHaveBeenCalled();
+            expect(screen.queryByText('正在更新行情...')).toBeNull();
+
+            // Switching to Terminal pauses Assets-tab silent polling
+            fetchPricesSpy.mockClear();
+            fireEvent.click(screen.getByTestId('tab-terminal'));
+            expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(fetchPricesSpy).not.toHaveBeenCalledWith(['BTC-USDT']);
+        } finally {
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
     });
 });

@@ -3,6 +3,7 @@ import {
     clearTerminalCache,
     DEFAULT_TERMINAL_PREFS,
     DEFAULT_WATCHLIST,
+    fetchLatestTerminalQuote,
     fetchTerminalCandles,
     fetchTerminalDividends,
     getFetchRangeForTimeframe,
@@ -12,12 +13,14 @@ import {
     loadTerminalPreferences,
     loadWatchlist,
     normalizeTerminalSymbol,
+    patchBarsWithLivePrice,
     sanitizeCandles,
     saveTerminalPreferences,
     saveWatchlist,
     symbolsMatch,
     TERMINAL_PREFS_KEY,
     TERMINAL_WATCHLIST_KEY,
+    updateCachedTerminalPrice,
 } from '../terminalData';
 import { priceService } from '../price';
 import * as proxyModule from '../proxy';
@@ -212,6 +215,7 @@ describe('terminalData', () => {
                 scaleMode: 'log',
                 showCostLine: false,
                 lastSymbol: 'nvda',
+                autoRefresh: false,
             });
             expect(loadTerminalPreferences()).toEqual({
                 timeframe: '1wk',
@@ -219,12 +223,53 @@ describe('terminalData', () => {
                 scaleMode: 'log',
                 showCostLine: false,
                 lastSymbol: 'NVDA',
+                autoRefresh: false,
             });
 
             localStorage.setItem(TERMINAL_WATCHLIST_KEY, '{bad json');
             localStorage.setItem(TERMINAL_PREFS_KEY, 'not-an-object');
             expect(loadWatchlist()).toEqual(DEFAULT_WATCHLIST);
             expect(loadTerminalPreferences()).toEqual(DEFAULT_TERMINAL_PREFS);
+        });
+    });
+
+    describe('silent live quote helpers', () => {
+        it('patches only the last candle cleanly and preserves reference on no-op', () => {
+            const bars = [
+                { time: '2026-12-10', chartTime: '2026-12-10', timestamp: 1796860800, open: 100, high: 105, low: 98, close: 102, volume: 1000 },
+                { time: '2026-12-11', chartTime: '2026-12-11', timestamp: 1796947200, open: 102, high: 106, low: 100, close: 104, volume: 1200 },
+            ];
+
+            expect(patchBarsWithLivePrice([], 105)).toEqual([]);
+            expect(patchBarsWithLivePrice(bars, 0)).toBe(bars);
+            expect(patchBarsWithLivePrice(bars, 104)).toBe(bars);
+
+            const raised = patchBarsWithLivePrice(bars, 109);
+            expect(raised[0]).toBe(bars[0]);
+            expect(raised[1]).toEqual({ ...bars[1], close: 109, high: 109, low: 100 });
+
+            const dipped = patchBarsWithLivePrice(bars, 97);
+            expect(dipped[1]).toEqual({ ...bars[1], close: 97, high: 106, low: 97 });
+        });
+
+        it('fetches latest quote via priceService safely and updates cached series', async () => {
+            vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+                { time: Math.floor(Date.UTC(2026, 11, 10) / 1000), open: 100, high: 105, low: 98, close: 102, volume: 1000 },
+            ]);
+            await fetchTerminalCandles('2330.TW', '1d');
+
+            vi.spyOn(priceService, 'fetchPrices').mockResolvedValueOnce([{ symbol: '2330.TW', price: 112 }]);
+            const quote = await fetchLatestTerminalQuote('2330.TW');
+            expect(quote).toBe(112);
+
+            updateCachedTerminalPrice('2330.TW', '1d', 112);
+            const cachedAfterPatch = await fetchTerminalCandles('2330.TW', '1d');
+            expect(cachedAfterPatch.fromCache).toBe(true);
+            expect(cachedAfterPatch.bars[0].close).toBe(112);
+            expect(cachedAfterPatch.bars[0].high).toBe(112);
+
+            vi.spyOn(priceService, 'fetchPrices').mockRejectedValueOnce(new Error('network error'));
+            expect(await fetchLatestTerminalQuote('2330.TW')).toBeNull();
         });
     });
 });
