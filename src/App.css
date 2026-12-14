@@ -3237,6 +3237,18 @@ input:focus {
   transform: none;
 }
 
+.terminal-live-pill.live {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #6ee7b7;
+}
+
+.terminal-live-pill.connecting {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+
 .terminal-live-pill.active {
   background: rgba(16, 185, 129, 0.14);
   border-color: rgba(16, 185, 129, 0.4);
@@ -3262,10 +3274,20 @@ input:focus {
   background: currentColor;
 }
 
+  .terminal-live-pill.live .terminal-live-dot {
+    background: #34d399;
+    animation: terminalLiveFastPulse 1.2s ease-in-out infinite;
+  }
+
   .terminal-live-pill.active .terminal-live-dot {
     background: #10b981;
     animation: terminalLivePulse 2.2s ease-in-out infinite;
   }
+
+@keyframes terminalLiveFastPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
 
 @keyframes terminalLivePulse {
   0%, 100% { opacity: 1; }
@@ -3299,6 +3321,7 @@ input:focus {
 
 .terminal-ext-price {
   color: #e2e8f0;
+  border-radius: 4px;
 }
 
 .terminal-ext-delta.neutral {
@@ -3407,7 +3430,54 @@ input:focus {
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   line-height: 1.05;
+  border-radius: 4px;
   color: #fff;
+}
+
+.color-scheme-tw {
+  --flash-up-bg: rgba(239, 68, 68, 0.28);
+  --flash-up-glow: rgba(239, 68, 68, 0.22);
+  --flash-down-bg: rgba(16, 185, 129, 0.28);
+  --flash-down-glow: rgba(16, 185, 129, 0.22);
+}
+
+.color-scheme-intl {
+  --flash-up-bg: rgba(16, 185, 129, 0.28);
+  --flash-up-glow: rgba(16, 185, 129, 0.22);
+  --flash-down-bg: rgba(239, 68, 68, 0.28);
+  --flash-down-glow: rgba(239, 68, 68, 0.22);
+}
+
+.terminal-quote-price.flash-up,
+.terminal-ext-price.flash-up {
+  animation: terminalPriceFlashUp 0.55s ease-out;
+}
+
+.terminal-quote-price.flash-down,
+.terminal-ext-price.flash-down {
+  animation: terminalPriceFlashDown 0.55s ease-out;
+}
+
+@keyframes terminalPriceFlashUp {
+  0% {
+    background-color: var(--flash-up-bg, rgba(16, 185, 129, 0.28));
+    box-shadow: 0 0 8px var(--flash-up-glow, rgba(16, 185, 129, 0.22));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
+
+@keyframes terminalPriceFlashDown {
+  0% {
+    background-color: var(--flash-down-bg, rgba(239, 68, 68, 0.28));
+    box-shadow: 0 0 8px var(--flash-down-glow, rgba(239, 68, 68, 0.22));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
 }
 
 .terminal-quote-delta {

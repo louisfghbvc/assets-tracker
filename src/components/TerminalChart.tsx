@@ -53,6 +53,7 @@ export interface TerminalChartProps {
     language: Language;
     indicators: TerminalIndicatorSettings;
     isHolding: boolean;
+    liveTickPrice?: number | null;
     onToggleOverlay: (key: keyof TerminalOverlayFlags) => void;
     onToggleCostLine: () => void;
 }
@@ -218,6 +219,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     language,
     indicators,
     isHolding,
+    liveTickPrice = null,
     onToggleOverlay,
     onToggleCostLine,
 }) => {
@@ -280,7 +282,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
 
     useEffect(() => {
         setHoveredTimeKey(null);
-    }, [symbol, bars, timeframe]);
+    }, [symbol, timeframe]);
 
     const syncMarkers = useCallback(() => {
         const chart = chartRef.current;
@@ -597,10 +599,39 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         setOverlayTick((n) => n + 1);
     }, [bars, symbol, timeframe, locale, isIntraday]);
 
+    // O(1) incremental last-bar update when live tick price arrives
+    useEffect(() => {
+        const series = seriesRef.current;
+        if (
+            !series
+            || typeof series.update !== 'function'
+            || bars.length === 0
+            || typeof liveTickPrice !== 'number'
+            || !Number.isFinite(liveTickPrice)
+            || liveTickPrice <= 0
+        ) {
+            return;
+        }
+        const lastBar = bars[bars.length - 1];
+        try {
+            series.update({
+                time: lastBar.chartTime as Time,
+                open: lastBar.open,
+                high: Math.max(lastBar.high, liveTickPrice),
+                low: Math.min(lastBar.low, liveTickPrice),
+                close: liveTickPrice,
+            });
+        } catch {
+            // Guard against transient chart teardown or mock incompatibility
+        }
+    }, [liveTickPrice, bars]);
+
     // Update markers when events/colorScheme change without reloading bars
     useEffect(() => {
         syncMarkers();
     }, [syncMarkers]);
+
+    const hasBars = bars.length > 0;
 
     // Manage holding average cost horizontal dashed line
     useEffect(() => {
@@ -613,7 +644,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         }
 
         if (
-            bars.length > 0
+            hasBars
             && showCostLine
             && !hideValues
             && avgCost != null
@@ -629,7 +660,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                 title: t.terminalCostLine,
             });
         }
-    }, [bars, showCostLine, hideValues, avgCost, t.terminalCostLine, locale, isIntraday]);
+    }, [hasBars, showCostLine, hideValues, avgCost, t.terminalCostLine, locale, isIntraday]);
 
     // Sync main-pane indicator overlays (MA5/MA10/MA20/MA60, BB, VWAP)
     useEffect(() => {
@@ -847,7 +878,25 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         ? (barIndexByKey.get(hoveredTimeKey) ?? bars.length - 1)
         : bars.length - 1;
     const prevIdx = activeIndex > 0 ? activeIndex - 1 : -1;
-    const activeBar = activeIndex >= 0 ? bars[activeIndex] : null;
+    const rawActiveBar = activeIndex >= 0 ? bars[activeIndex] : null;
+    const activeBar = useMemo(() => {
+        if (!rawActiveBar) return null;
+        if (
+            hoveredTimeKey === null
+            && activeIndex === bars.length - 1
+            && typeof liveTickPrice === 'number'
+            && Number.isFinite(liveTickPrice)
+            && liveTickPrice > 0
+        ) {
+            return {
+                ...rawActiveBar,
+                high: Math.max(rawActiveBar.high, liveTickPrice),
+                low: Math.min(rawActiveBar.low, liveTickPrice),
+                close: liveTickPrice,
+            };
+        }
+        return rawActiveBar;
+    }, [rawActiveBar, hoveredTimeKey, activeIndex, bars.length, liveTickPrice]);
     const prevBar = prevIdx >= 0 ? bars[prevIdx] : null;
 
     const closeVsPrevDir = activeBar

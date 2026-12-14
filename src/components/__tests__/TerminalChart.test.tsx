@@ -37,6 +37,7 @@ const chartMocks = vi.hoisted(() => {
                 opts,
                 paneIndex: paneIndex ?? 0,
                 setData: vi.fn(),
+                update: vi.fn(),
                 applyOptions: vi.fn(),
                 priceToCoordinate: vi.fn((p: number) => 260 - (p - 90) * 3),
                 createPriceLine: vi.fn((lineOpts: Record<string, unknown>) => {
@@ -529,5 +530,88 @@ describe('TerminalChart', () => {
         );
 
         expect(chartMocks.timeScale.fitContent).toHaveBeenCalledTimes(2);
+    });
+
+    it('updates last candlestick incrementally via series.update and OHLCV readout without rebuilding bars', () => {
+        const { rerender } = render(
+            <TerminalChart
+                symbol="NVDA"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        const candleSeries = chartMocks.getCandlestickSeries() as {
+            setData: ReturnType<typeof vi.fn>;
+            update: ReturnType<typeof vi.fn>;
+        };
+        expect(candleSeries.setData).toHaveBeenCalledTimes(1);
+        const removeCountBefore = chartMocks.chart.removeSeries.mock.calls.length;
+
+        const lastBar = SAMPLE_BARS[SAMPLE_BARS.length - 1];
+        const nextPrice = lastBar.high + 5;
+
+        // Incremental tick updates series.update & OHLCV readout without calling setData again
+        rerender(
+            <TerminalChart
+                symbol="NVDA"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                liveTickPrice={nextPrice}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+
+        expect(candleSeries.setData).toHaveBeenCalledTimes(1);
+        expect(chartMocks.chart.removeSeries).toHaveBeenCalledTimes(removeCountBefore);
+        expect(candleSeries.update).toHaveBeenCalledWith({
+            time: lastBar.chartTime,
+            open: lastBar.open,
+            high: nextPrice,
+            low: lastBar.low,
+            close: nextPrice,
+        });
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(nextPrice.toFixed(2));
+
+        // While hovering an earlier bar, live ticks do not dismiss hover or overwrite hovered bar readout
+        const hoveredBar = SAMPLE_BARS[10];
+        act(() => {
+            chartMocks.chart.triggerCrosshair(hoveredBar.chartTime);
+        });
+        rerender(
+            <TerminalChart
+                symbol="NVDA"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                liveTickPrice={nextPrice + 2}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="en"
+            />,
+        );
+        expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(hoveredBar.close.toFixed(2));
     });
 });

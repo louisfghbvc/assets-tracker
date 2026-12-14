@@ -53,6 +53,17 @@ vi.mock('../components/TerminalChart', () => ({
     ),
 }));
 
+vi.mock('../services/liveStream', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../services/liveStream')>();
+    return {
+        ...actual,
+        subscribeLiveQuotes: vi.fn((_sym, callbacks: { onStateChange: (s: 'fallback', src: 'polling') => void }) => {
+            callbacks.onStateChange('fallback', 'polling');
+            return { close: vi.fn() };
+        }),
+    };
+});
+
 describe('App', () => {
     beforeEach(() => {
         vi.clearAllMocks();

@@ -5,6 +5,12 @@ import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
+    subscribeLiveQuotes,
+    type LiveStreamSource,
+    type LiveStreamState,
+    type LiveTick,
+} from '../services/liveStream';
+import {
     QUICK_INDEX_CATALOG,
     fetchLatestTerminalQuoteDetails,
     fetchTerminalCandles,
@@ -134,14 +140,36 @@ export const TerminalView: FC<TerminalViewProps> = ({
     );
     const [extendedHours, setExtendedHours] = useState<ExtendedHoursQuote | null>(null);
     const [regularPriceOverride, setRegularPriceOverride] = useState<number | null>(null);
+    const [streamState, setStreamState] = useState<LiveStreamState>('fallback');
+    const [streamSource, setStreamSource] = useState<LiveStreamSource>('polling');
+    const [liveTickPrice, setLiveTickPrice] = useState<number | null>(null);
+    const [liveTickDelta, setLiveTickDelta] = useState<{ diff: number; pct: number } | null>(null);
+    const [priceFlashDir, setPriceFlashDir] = useState<'up' | 'down' | null>(null);
+    const [extFlashDir, setExtFlashDir] = useState<'up' | 'down' | null>(null);
+
     const barsRef = useRef<TerminalCandle[]>(bars);
     barsRef.current = bars;
     const resolvedSymbolRef = useRef<string>(resolvedSymbol);
     resolvedSymbolRef.current = resolvedSymbol || activeSymbol;
+    const timeframeRef = useRef<TerminalTimeframe>(prefs.timeframe);
+    timeframeRef.current = prefs.timeframe;
+    const streamStateRef = useRef<LiveStreamState>(streamState);
+    streamStateRef.current = streamState;
+    const regularPriceOverrideRef = useRef<number | null>(regularPriceOverride);
+    regularPriceOverrideRef.current = regularPriceOverride;
     const onLivePriceUpdateRef = useRef(onLivePriceUpdate);
     onLivePriceUpdateRef.current = onLivePriceUpdate;
     const lastUpdatedAtRef = useRef<number>(Date.now());
     const silentTickInFlightRef = useRef<boolean>(false);
+    const lastRegularPriceRef = useRef<number | null>(null);
+    const lastExtPriceRef = useRef<number | null>(null);
+    const priceFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const extFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastParentSyncAtRef = useRef<number>(0);
+    const pendingTickRef = useRef<LiveTick | null>(null);
+    const tickThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastTickFlushAtRef = useRef<number>(0);
+    const liveTickReceivedForLoadRef = useRef<boolean>(false);
 
     const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
     const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
@@ -216,6 +244,13 @@ export const TerminalView: FC<TerminalViewProps> = ({
         setError(null);
         setExtendedHours(null);
         setRegularPriceOverride(null);
+        setLiveTickPrice(null);
+        setLiveTickDelta(null);
+        setPriceFlashDir(null);
+        setExtFlashDir(null);
+        lastRegularPriceRef.current = null;
+        lastExtPriceRef.current = null;
+        liveTickReceivedForLoadRef.current = false;
 
         fetchTerminalCandles(activeSymbol, prefs.timeframe, { forceRefresh })
             .then((res) => {
@@ -226,15 +261,19 @@ export const TerminalView: FC<TerminalViewProps> = ({
                 setMarketSession(getMarketSessionState(inferTerminalMarket(res.resolvedSymbol), res.resolvedSymbol));
                 lastUpdatedAtRef.current = Date.now();
                 if (res.bars.length > 0) {
-                    onLivePriceUpdateRef.current?.(res.resolvedSymbol, res.bars[res.bars.length - 1].close);
+                    const lastClose = res.bars[res.bars.length - 1].close;
+                    lastRegularPriceRef.current = lastClose;
+                    onLivePriceUpdateRef.current?.(res.resolvedSymbol, lastClose);
                 }
                 setLoading(false);
                 if (inferTerminalMarket(res.resolvedSymbol) === 'US') {
                     void fetchLatestTerminalQuoteDetails(res.resolvedSymbol)
                         .then((quote) => {
-                            if (cancelled || !quote || quote.price <= 0) return;
+                            if (cancelled || liveTickReceivedForLoadRef.current || !quote || quote.price <= 0) return;
                             setRegularPriceOverride(quote.price);
+                            lastRegularPriceRef.current = quote.price;
                             setExtendedHours(quote.extendedHours ?? null);
+                            lastExtPriceRef.current = quote.extendedHours?.price ?? null;
                             onLivePriceUpdateRef.current?.(
                                 res.resolvedSymbol,
                                 quote.price,
@@ -261,7 +300,173 @@ export const TerminalView: FC<TerminalViewProps> = ({
         };
     }, [activeSymbol, prefs.timeframe, refreshNonce, t.terminalLoadError]);
 
-    // 30-second silent background quote refresh & visibility catch-up
+    const hasBars = bars.length > 0;
+
+    // Live WebSocket / TWSE MIS streaming subscription with automatic 30s fallback
+    useEffect(() => {
+        const clearStreamTimers = () => {
+            pendingTickRef.current = null;
+            if (tickThrottleTimerRef.current !== null) {
+                clearTimeout(tickThrottleTimerRef.current);
+                tickThrottleTimerRef.current = null;
+            }
+            if (priceFlashTimerRef.current !== null) {
+                clearTimeout(priceFlashTimerRef.current);
+                priceFlashTimerRef.current = null;
+            }
+            if (extFlashTimerRef.current !== null) {
+                clearTimeout(extFlashTimerRef.current);
+                extFlashTimerRef.current = null;
+            }
+        };
+
+        if (!prefs.autoRefresh) {
+            setStreamState('paused');
+            setStreamSource('polling');
+            return clearStreamTimers;
+        }
+
+        if (loading || error || !hasBars) {
+            return clearStreamTimers;
+        }
+
+        const sym = resolvedSymbol || activeSymbol;
+        const session = getMarketSessionState(inferTerminalMarket(sym), sym);
+        setMarketSession(session);
+        if (session === 'closed') {
+            setStreamState('closed');
+            setStreamSource('polling');
+            return clearStreamTimers;
+        }
+
+        let cancelled = false;
+
+        const triggerRegularFlash = (nextPrice: number) => {
+            const prev = lastRegularPriceRef.current;
+            lastRegularPriceRef.current = nextPrice;
+            if (prev === null || nextPrice === prev) return;
+            setPriceFlashDir(nextPrice > prev ? 'up' : 'down');
+            if (priceFlashTimerRef.current !== null) clearTimeout(priceFlashTimerRef.current);
+            priceFlashTimerRef.current = setTimeout(() => {
+                setPriceFlashDir(null);
+                priceFlashTimerRef.current = null;
+            }, 550);
+        };
+
+        const triggerExtFlash = (nextPrice: number) => {
+            const prev = lastExtPriceRef.current;
+            lastExtPriceRef.current = nextPrice;
+            if (prev === null || nextPrice === prev) return;
+            setExtFlashDir(nextPrice > prev ? 'up' : 'down');
+            if (extFlashTimerRef.current !== null) clearTimeout(extFlashTimerRef.current);
+            extFlashTimerRef.current = setTimeout(() => {
+                setExtFlashDir(null);
+                extFlashTimerRef.current = null;
+            }, 550);
+        };
+
+        const flushTick = (tick: LiveTick) => {
+            if (cancelled) return;
+            const now = Date.now();
+            lastTickFlushAtRef.current = now;
+            lastUpdatedAtRef.current = now;
+            liveTickReceivedForLoadRef.current = true;
+
+            const currentBars = barsRef.current;
+            const latestClose = currentBars.length > 0 ? currentBars[currentBars.length - 1].close : tick.price;
+            const activeTf = timeframeRef.current;
+            const shouldSyncParent = now - lastParentSyncAtRef.current >= 3_000;
+
+            if (tick.session === 'pre' || tick.session === 'post') {
+                const baseRegular = regularPriceOverrideRef.current ?? latestClose;
+                const change = typeof tick.change === 'number' && Number.isFinite(tick.change)
+                    ? tick.change
+                    : tick.price - baseRegular;
+                const changePercent = typeof tick.changePercent === 'number' && Number.isFinite(tick.changePercent)
+                    ? tick.changePercent
+                    : baseRegular > 0
+                        ? (change / baseRegular) * 100
+                        : 0;
+                const nextExt: ExtendedHoursQuote = {
+                    session: tick.session,
+                    price: tick.price,
+                    change,
+                    changePercent,
+                    timestamp: Math.floor(tick.timestampMs / 1000),
+                };
+
+                setExtendedHours(nextExt);
+                triggerExtFlash(tick.price);
+
+                if (isIntradayTimeframe(activeTf)) {
+                    setLiveTickPrice(tick.price);
+                    updateCachedTerminalPrice(sym, activeTf, tick.price);
+                }
+
+                if (shouldSyncParent) {
+                    lastParentSyncAtRef.current = now;
+                    onLivePriceUpdateRef.current?.(sym, baseRegular, nextExt);
+                }
+                return;
+            }
+
+            setRegularPriceOverride(tick.price);
+            setLiveTickPrice(tick.price);
+            setExtendedHours(null);
+            lastExtPriceRef.current = null;
+            if (
+                typeof tick.change === 'number'
+                && Number.isFinite(tick.change)
+                && typeof tick.changePercent === 'number'
+                && Number.isFinite(tick.changePercent)
+            ) {
+                setLiveTickDelta({ diff: tick.change, pct: tick.changePercent });
+            }
+            triggerRegularFlash(tick.price);
+            updateCachedTerminalPrice(sym, activeTf, tick.price);
+
+            if (shouldSyncParent) {
+                lastParentSyncAtRef.current = now;
+                onLivePriceUpdateRef.current?.(sym, tick.price, null);
+            }
+        };
+
+        const handle = subscribeLiveQuotes(sym, {
+            onStateChange: (nextState, nextSource) => {
+                if (cancelled) return;
+                setStreamState(nextState);
+                setStreamSource(nextSource);
+            },
+            onTick: (tick) => {
+                if (cancelled) return;
+                const now = Date.now();
+                const elapsed = now - lastTickFlushAtRef.current;
+                if (elapsed >= 250 && tickThrottleTimerRef.current === null) {
+                    flushTick(tick);
+                    return;
+                }
+                pendingTickRef.current = tick;
+                if (tickThrottleTimerRef.current === null) {
+                    tickThrottleTimerRef.current = setTimeout(() => {
+                        tickThrottleTimerRef.current = null;
+                        const latest = pendingTickRef.current;
+                        pendingTickRef.current = null;
+                        if (latest) {
+                            flushTick(latest);
+                        }
+                    }, Math.max(0, 250 - elapsed));
+                }
+            },
+        });
+
+        return () => {
+            cancelled = true;
+            handle.close();
+            clearStreamTimers();
+        };
+    }, [prefs.autoRefresh, resolvedSymbol, activeSymbol, loading, error, hasBars]);
+
+    // 30-second silent background quote refresh (intraday rollover + fallback polling)
     useEffect(() => {
         const symNow = resolvedSymbol || activeSymbol;
         setMarketSession(getMarketSessionState(inferTerminalMarket(symNow), symNow));
@@ -299,6 +504,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                                 setBars(refreshed.bars);
                                 setEvents(refreshed.events ?? []);
                                 setResolvedSymbol(refreshed.resolvedSymbol);
+                                setLiveTickPrice(null);
                             }
                         } catch {
                             // Ignore transient boundary refresh failure
@@ -306,11 +512,20 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     }
                 }
 
+                if (streamStateRef.current === 'live') {
+                    lastUpdatedAtRef.current = Date.now();
+                    return;
+                }
+
                 const quoteDetails = await fetchLatestTerminalQuoteDetails(sym);
                 if (cancelled) return;
                 if (quoteDetails && quoteDetails.price > 0) {
+                    setLiveTickPrice(null);
+                    setLiveTickDelta(null);
                     setRegularPriceOverride(quoteDetails.price);
+                    lastRegularPriceRef.current = quoteDetails.price;
                     setExtendedHours(quoteDetails.extendedHours ?? null);
+                    lastExtPriceRef.current = quoteDetails.extendedHours?.price ?? null;
                     const barPatchPrice = isIntradayTimeframe(prefs.timeframe)
                         ? (quoteDetails.extendedHours?.price ?? quoteDetails.price)
                         : quoteDetails.price;
@@ -471,18 +686,21 @@ export const TerminalView: FC<TerminalViewProps> = ({
 
     const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
     const prevBar = bars.length > 1 ? bars[bars.length - 2] : null;
-    const quoteDiff = latestBar
+    const displayedRegularPrice = regularPriceOverride ?? (latestBar ? latestBar.close : null);
+    const computedQuoteDiff = displayedRegularPrice !== null && latestBar
         ? prevBar
-            ? latestBar.close - prevBar.close
-            : latestBar.close - latestBar.open
+            ? displayedRegularPrice - prevBar.close
+            : displayedRegularPrice - latestBar.open
         : null;
-    const latestChangePct = latestBar
+    const quoteDiff = liveTickDelta ? liveTickDelta.diff : computedQuoteDiff;
+    const computedChangePct = displayedRegularPrice !== null && latestBar
         ? prevBar && prevBar.close > 0
-            ? ((latestBar.close - prevBar.close) / prevBar.close) * 100
+            ? ((displayedRegularPrice - prevBar.close) / prevBar.close) * 100
             : latestBar.open > 0
-                ? ((latestBar.close - latestBar.open) / latestBar.open) * 100
+                ? ((displayedRegularPrice - latestBar.open) / latestBar.open) * 100
                 : null
         : null;
+    const latestChangePct = liveTickDelta ? liveTickDelta.pct : computedChangePct;
     const quoteDirClass = latestChangePct === null || latestChangePct === 0
         ? 'neutral'
         : latestChangePct > 0
@@ -508,21 +726,34 @@ export const TerminalView: FC<TerminalViewProps> = ({
         wr: t.terminalSubWr,
     };
 
+    const isSessionClosed = marketSession === 'closed';
     const liveStatusClass = !prefs.autoRefresh
         ? 'paused'
-        : marketSession === 'closed'
+        : isSessionClosed
             ? 'closed'
-            : 'active';
+            : streamState === 'live'
+                ? 'live'
+                : streamState === 'connecting'
+                    ? 'connecting'
+                    : 'active';
     const liveStatusLabel = !prefs.autoRefresh
         ? t.terminalLivePaused
-        : marketSession === 'closed'
+        : isSessionClosed
             ? t.terminalLiveClosed
-            : t.terminalLiveAuto;
+            : streamState === 'live'
+                ? (streamSource === 'twse-mis' ? t.terminalLiveMis : t.terminalLiveStream)
+                : streamState === 'connecting'
+                    ? t.terminalLiveConnecting
+                    : t.terminalLiveAuto;
     const liveStatusTitle = !prefs.autoRefresh
         ? t.terminalLiveToggleOff
-        : marketSession === 'closed'
+        : isSessionClosed
             ? t.terminalLiveClosedHint
-            : t.terminalLiveToggleOn;
+            : streamState === 'live'
+                ? t.terminalLiveStreamHint
+                : streamState === 'connecting'
+                    ? t.terminalLiveConnectingHint
+                    : t.terminalLiveFallbackHint;
 
     return (
         <section
@@ -557,6 +788,8 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         type="button"
                         className={`terminal-live-pill ${liveStatusClass}`}
                         data-testid="terminal-live-toggle"
+                        data-stream-state={streamState}
+                        data-stream-source={streamSource}
                         aria-pressed={prefs.autoRefresh}
                         aria-label={liveStatusTitle}
                         title={liveStatusTitle}
@@ -632,14 +865,10 @@ export const TerminalView: FC<TerminalViewProps> = ({
             <div className="terminal-quote-row">
                 <div className="terminal-quote-left">
                     <span
-                        className={`terminal-quote-price ${quoteDirClass}`}
+                        className={`terminal-quote-price ${quoteDirClass}${priceFlashDir ? ` flash-${priceFlashDir}` : ''}`}
                         data-testid="terminal-quote-price"
                     >
-                        {isIntradayTimeframe(prefs.timeframe) && extendedHours && regularPriceOverride !== null
-                            ? formatQuotePrice(regularPriceOverride)
-                            : latestBar
-                                ? formatQuotePrice(latestBar.close)
-                                : '—'}
+                        {displayedRegularPrice !== null ? formatQuotePrice(displayedRegularPrice) : '—'}
                     </span>
                     {matchedHolding && (
                         <span className="terminal-holding-cost" data-testid="terminal-holding-cost">
@@ -651,7 +880,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                 {latestChangePct !== null && quoteDiff !== null && (
                     <span className={`terminal-quote-delta ${quoteDirClass}`}>
                         {quoteDiff > 0 ? '▲' : quoteDiff < 0 ? '▼' : ''}{' '}
-                        {formatQuoteDiff(quoteDiff)} ({Math.abs(latestChangePct).toFixed(2)}%)
+                        {formatQuoteDiff(quoteDiff, displayedRegularPrice ?? undefined)} ({Math.abs(latestChangePct).toFixed(2)}%)
                     </span>
                 )}
             </div>
@@ -662,7 +891,9 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         {extendedHours.session === 'pre' ? <Sun size={12} /> : <Moon size={12} />}
                         <span>{extendedHours.session === 'pre' ? t.terminalPreMarket : t.terminalAfterHours}</span>
                     </span>
-                    <span className="terminal-ext-price">{formatQuotePrice(extendedHours.price)}</span>
+                    <span className={`terminal-ext-price${extFlashDir ? ` flash-${extFlashDir}` : ''}`}>
+                        {formatQuotePrice(extendedHours.price)}
+                    </span>
                     <span
                         className={`terminal-ext-delta ${
                             extendedHours.change > 0 ? 'up' : extendedHours.change < 0 ? 'down' : 'neutral'
@@ -751,6 +982,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         language={language}
                         indicators={indicators}
                         isHolding={matchedHolding !== null}
+                        liveTickPrice={liveTickPrice}
                         onToggleOverlay={toggleOverlay}
                         onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
                     />

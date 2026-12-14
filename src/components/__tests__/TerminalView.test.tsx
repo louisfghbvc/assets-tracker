@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TerminalView, type TerminalHolding } from '../TerminalView';
+import * as liveStream from '../../services/liveStream';
 import * as terminalData from '../../services/terminalData';
 import { loadIndicatorSettings } from '../../utils/terminalIndicators';
 
@@ -15,6 +16,7 @@ vi.mock('../TerminalChart', () => ({
         showCostLine,
         hideValues,
         indicators,
+        liveTickPrice,
         onToggleOverlay,
         onToggleCostLine,
     }: {
@@ -26,6 +28,7 @@ vi.mock('../TerminalChart', () => ({
         avgCost?: number | null;
         showCostLine: boolean;
         hideValues: boolean;
+        liveTickPrice?: number | null;
         indicators: {
             activeSubPane: string;
             params: { rsiPeriod: number; swingLen: number; smvZThreshold: number; smvZLen: number };
@@ -44,6 +47,7 @@ vi.mock('../TerminalChart', () => ({
             data-avg-cost={avgCost ?? ''}
             data-show-cost-line={String(showCostLine)}
             data-hide-values={String(hideValues)}
+            data-live-tick-price={liveTickPrice ?? ''}
             data-sub-pane={indicators.activeSubPane}
             data-rsi-period={indicators.params.rsiPeriod}
             data-swing-len={indicators.params.swingLen}
@@ -82,6 +86,10 @@ describe('TerminalView', () => {
     beforeEach(() => {
         localStorage.clear();
         vi.restoreAllMocks();
+        vi.spyOn(liveStream, 'subscribeLiveQuotes').mockImplementation((_sym, callbacks) => {
+            callbacks.onStateChange('fallback', 'polling');
+            return { close: vi.fn() };
+        });
     });
 
     it('lists holdings before deduplicated watchlist items and loads chart data', async () => {
@@ -428,6 +436,190 @@ describe('TerminalView', () => {
             expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('127.53');
             expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('127.95');
             expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('+0.42 (+0.33%)');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('streams live Yahoo ticks cleanly, shows 即時 pill, throttles parent sync, and skips redundant 30s polling', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 23:00 Asia/Taipei = 10:00 AM America/New_York (US market open)
+            vi.setSystemTime(new Date('2026-12-14T23:00:00+08:00'));
+
+            const closeMock = vi.fn();
+            let streamCallbacks: liveStream.LiveStreamCallbacks | null = null;
+            vi.spyOn(liveStream, 'subscribeLiveQuotes').mockImplementation((_sym, cb) => {
+                streamCallbacks = cb;
+                cb.onStateChange('live', 'yahoo-ws');
+                return { close: closeMock };
+            });
+
+            vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+                resolvedSymbol: 'NVDA',
+                bars: SAMPLE_BARS,
+                fetchedAt: Date.now(),
+                fromCache: false,
+            });
+            const quoteSpy = vi.spyOn(terminalData, 'fetchLatestTerminalQuoteDetails').mockResolvedValue({
+                price: 128.0,
+            });
+            const onLivePriceUpdate = vi.fn();
+
+            render(
+                <TerminalView
+                    holdings={HOLDINGS}
+                    initialSymbol="NVDA"
+                    language="zh"
+                    hideValues={false}
+                    onLivePriceUpdate={onLivePriceUpdate}
+                />,
+            );
+
+            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+            const livePill = screen.getByTestId('terminal-live-toggle');
+            expect(livePill).toHaveTextContent('即時');
+            expect(livePill.getAttribute('data-stream-state')).toBe('live');
+
+            quoteSpy.mockClear();
+            onLivePriceUpdate.mockClear();
+
+            // Emit live tick via stream
+            await act(async () => {
+                streamCallbacks?.onTick({
+                    symbol: 'NVDA',
+                    price: 129.5,
+                    change: 2.0,
+                    changePercent: 1.57,
+                    timestampMs: Date.now(),
+                    session: 'regular',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(300);
+            });
+
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('129.50');
+            expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-live-tick-price')).toBe('129.5');
+
+            // Rapid burst within 3s only triggers 1 parent sync due to throttle
+            await act(async () => {
+                streamCallbacks?.onTick({
+                    symbol: 'NVDA',
+                    price: 129.75,
+                    change: 2.25,
+                    changePercent: 1.76,
+                    timestampMs: Date.now(),
+                    session: 'regular',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(300);
+            });
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('129.75');
+            expect(onLivePriceUpdate).toHaveBeenCalledTimes(1);
+
+            // 30s tick skips redundant fetchLatestTerminalQuoteDetails while stream is live
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(quoteSpy).not.toHaveBeenCalled();
+
+            // Stream disconnects -> transitions to 30s fallback and resumes polling
+            await act(async () => {
+                streamCallbacks?.onStateChange('fallback', 'polling');
+            });
+            expect(livePill).toHaveTextContent('30s');
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(quoteSpy).toHaveBeenCalledTimes(1);
+
+            // Clicking pause closes active stream handle
+            fireEvent.click(livePill);
+            expect(livePill).toHaveTextContent('暫停');
+            expect(closeMock).toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('updates US extended-hours quote row without altering daily close price, and patches intraday liveTickPrice', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 22:00 Asia/Taipei = 09:00 AM America/New_York (pre-market)
+            vi.setSystemTime(new Date('2026-12-14T22:00:00+08:00'));
+
+            let streamCallbacks: liveStream.LiveStreamCallbacks | null = null;
+            vi.spyOn(liveStream, 'subscribeLiveQuotes').mockImplementation((_sym, cb) => {
+                streamCallbacks = cb;
+                cb.onStateChange('live', 'yahoo-ws');
+                return { close: vi.fn() };
+            });
+
+            const dailyBars: terminalData.TerminalCandle[] = [
+                { time: '2026-12-10', chartTime: '2026-12-10', timestamp: 1796860800, open: 124, high: 126, low: 123, close: 125.57, volume: 1000 },
+                { time: '2026-12-11', chartTime: '2026-12-11', timestamp: 1796947200, open: 125.8, high: 128, low: 125.5, close: 127.53, volume: 1500 },
+            ];
+            vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+                resolvedSymbol: 'NVDA',
+                bars: dailyBars,
+                fetchedAt: Date.now(),
+                fromCache: false,
+            });
+            vi.spyOn(terminalData, 'fetchLatestTerminalQuoteDetails').mockResolvedValue({
+                price: 127.53,
+                extendedHours: { session: 'pre', price: 127.38, change: -0.15, changePercent: -0.12 },
+            });
+
+            render(
+                <TerminalView
+                    holdings={HOLDINGS}
+                    initialSymbol="NVDA"
+                    language="zh"
+                    hideValues={false}
+                />,
+            );
+
+            await waitFor(() => expect(screen.getByTestId('terminal-extended-quote')).toBeInTheDocument());
+
+            // Pre-market tick on 1d daily chart updates extended row only, keeps regular close 127.53 and empty liveTickPrice
+            await act(async () => {
+                streamCallbacks?.onTick({
+                    symbol: 'NVDA',
+                    price: 129.1,
+                    change: 1.57,
+                    changePercent: 1.23,
+                    timestampMs: Date.now(),
+                    session: 'pre',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(300);
+            });
+
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('127.53');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('129.10');
+            expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-live-tick-price')).toBe('');
+
+            // Switch to 5m intraday -> subsequent pre-market tick patches liveTickPrice
+            fireEvent.click(screen.getByTestId('terminal-tf-5m'));
+            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-timeframe')).toBe('5m'));
+
+            await act(async () => {
+                streamCallbacks?.onTick({
+                    symbol: 'NVDA',
+                    price: 129.4,
+                    change: 1.87,
+                    changePercent: 1.47,
+                    timestampMs: Date.now(),
+                    session: 'pre',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(300);
+            });
+
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('127.53');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('129.40');
+            expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-live-tick-price')).toBe('129.4');
         } finally {
             vi.useRealTimers();
         }
