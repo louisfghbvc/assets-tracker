@@ -1,7 +1,7 @@
 // Derived from ricky5932TW/market-terminal (MIT License):
 // symbol normalization, timeframe/range mapping, and candle sanitization.
 import { COLOR_SCHEME_STORAGE_KEY, type MarketColorScheme } from '../components/AnnualHeatmap';
-import { priceService, type CandleData, type ExtendedHoursQuote } from './price';
+import { priceService, type CandleData, type ExtendedHoursQuote, type QuoteSnapshot } from './price';
 export type { ExtendedHoursQuote } from './price';
 import { fetchViaProxy } from './proxy';
 import { searchService } from './search';
@@ -363,6 +363,50 @@ export function updateCachedTerminalPrice(
 export interface TerminalLiveQuote {
     price: number;
     extendedHours?: ExtendedHoursQuote;
+}
+
+export interface WatchlistQuote {
+    symbol: string;
+    price: number;
+    previousClose?: number;
+    change?: number;
+    changePercent?: number;
+    extendedHours?: ExtendedHoursQuote | null;
+    updatedAt: number;
+}
+
+export async function fetchWatchlistQuotes(symbols: string[]): Promise<Record<string, WatchlistQuote>> {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of symbols) {
+        const norm = normalizeTerminalSymbol(raw);
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        unique.push(norm);
+    }
+    if (unique.length === 0) return {};
+
+    const snapshots: QuoteSnapshot[] = typeof priceService.fetchQuoteSnapshots === 'function'
+        ? await priceService.fetchQuoteSnapshots(unique)
+        : await priceService.fetchPrices(unique);
+
+    const out: Record<string, WatchlistQuote> = {};
+    const now = Date.now();
+    for (const item of snapshots) {
+        if (!item || !Number.isFinite(item.price) || item.price <= 0) continue;
+        const norm = normalizeTerminalSymbol(item.symbol);
+        if (!norm) continue;
+        out[norm] = {
+            symbol: norm,
+            price: item.price,
+            ...(item.previousClose !== undefined ? { previousClose: item.previousClose } : {}),
+            ...(item.change !== undefined ? { change: item.change } : {}),
+            ...(item.changePercent !== undefined ? { changePercent: item.changePercent } : {}),
+            ...(item.extendedHours ? { extendedHours: item.extendedHours } : {}),
+            updatedAt: now,
+        };
+    }
+    return out;
 }
 
 export async function fetchLatestTerminalQuoteDetails(resolvedSymbol: string): Promise<TerminalLiveQuote | null> {

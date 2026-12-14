@@ -716,4 +716,78 @@ describe('priceService', () => {
             expect(res[0].extendedHours?.price).toBe(127.38);
         });
     });
+
+    describe('fetchQuoteSnapshots', () => {
+        it('returns previousClose, change, and changePercent across TWSE MIS, Yahoo /v7/quote, and /v8/chart', async () => {
+            (globalThis.fetch as any).mockImplementation(async (url: string) => {
+                const decoded = decodeURIComponent(url);
+                if (decoded.includes('mis.twse.com.tw')) {
+                    return {
+                        ok: true,
+                        text: async () => JSON.stringify({
+                            msgArray: [{ c: '2330', z: '610.0', b: '609.0', y: '600.0' }],
+                        }),
+                    };
+                }
+                if (decoded.includes('/v7/finance/quote')) {
+                    return {
+                        ok: true,
+                        text: async () => JSON.stringify({
+                            quoteResponse: {
+                                result: [
+                                    {
+                                        symbol: 'AAPL',
+                                        regularMarketPrice: 205,
+                                        regularMarketPreviousClose: 200,
+                                        regularMarketChange: 5,
+                                        regularMarketChangePercent: 2.5,
+                                    },
+                                ],
+                            },
+                        }),
+                    };
+                }
+                return {
+                    ok: true,
+                    text: async () => JSON.stringify({
+                        chart: {
+                            result: [
+                                {
+                                    meta: {
+                                        symbol: 'NVDA',
+                                        regularMarketPrice: 127.53,
+                                        chartPreviousClose: 125.57,
+                                    },
+                                    timestamp: [],
+                                },
+                            ],
+                        },
+                    }),
+                };
+            });
+
+            const snapshots = await priceService.fetchQuoteSnapshots(['2330.TW', 'AAPL', 'NVDA']);
+            expect(snapshots).toHaveLength(3);
+
+            const tw = snapshots.find((s) => s.symbol === '2330.TW')!;
+            expect(tw.price).toBe(610);
+            expect(tw.previousClose).toBe(600);
+            expect(tw.change).toBeCloseTo(10, 4);
+            expect(tw.changePercent).toBeCloseTo((10 / 600) * 100, 4);
+
+            const aapl = snapshots.find((s) => s.symbol === 'AAPL')!;
+            expect(aapl).toMatchObject({
+                price: 205,
+                previousClose: 200,
+                change: 5,
+                changePercent: 2.5,
+            });
+
+            const nvda = snapshots.find((s) => s.symbol === 'NVDA')!;
+            expect(nvda.price).toBe(127.53);
+            expect(nvda.previousClose).toBe(125.57);
+            expect(nvda.change).toBeCloseTo(1.96, 2);
+            expect(nvda.changePercent).toBeCloseTo((1.96 / 125.57) * 100, 3);
+        });
+    });
 });

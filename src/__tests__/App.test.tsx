@@ -61,6 +61,10 @@ vi.mock('../services/liveStream', async (importOriginal) => {
             callbacks.onStateChange('fallback', 'polling');
             return { close: vi.fn() };
         }),
+        subscribeMultiLiveQuotes: vi.fn((_syms, callbacks: { onStateChange: (s: 'fallback', src: 'polling') => void }) => {
+            callbacks.onStateChange('fallback', 'polling');
+            return { close: vi.fn() };
+        }),
     };
 });
 
@@ -478,10 +482,10 @@ describe('App', () => {
             expect(snapshotSpy).not.toHaveBeenCalled();
             expect(screen.queryByText('正在更新行情...')).toBeNull();
 
-            // Switching to Terminal pauses Assets-tab silent polling
+            // Switching to Watchlist tab pauses Assets-tab silent polling
             fetchPricesSpy.mockClear();
             fireEvent.click(screen.getByTestId('tab-terminal'));
-            expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+            expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
 
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(30_000);
@@ -491,6 +495,45 @@ describe('App', () => {
             vi.restoreAllMocks();
             vi.useRealTimers();
         }
+    });
+
+    it('uses two-tier navigation: Terminal tab opens Watchlist keeping tab-bar visible, row click opens fullscreen TerminalView', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('app_language', 'zh');
+        const mockAssets = [
+            { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        vi.spyOn(priceService, 'fetchHistory').mockResolvedValue([
+            { time: 1795132800, open: 180, high: 188, low: 179, close: 185, volume: 10000 },
+        ]);
+
+        render(<App />);
+
+        // Click Terminal tab -> WatchlistView (tab-bar stays visible, no balance section)
+        fireEvent.click(screen.getByTestId('tab-terminal'));
+        expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
+        expect(screen.queryByTestId('terminal-view')).toBeNull();
+        expect(document.querySelector('.tab-bar')).not.toBeNull();
+        expect(document.querySelector('.balance-section')).toBeNull();
+
+        // Click row -> fullscreen TerminalView (tab-bar hidden)
+        fireEvent.click(screen.getByTestId('watchlist-row-AAPL'));
+        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
+        expect(document.querySelector('.tab-bar')).toBeNull();
+
+        // Click close -> returns to WatchlistView with tab-bar restored
+        fireEvent.click(screen.getByTestId('terminal-close-btn'));
+        expect(screen.queryByTestId('terminal-view')).toBeNull();
+        expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
+        expect(document.querySelector('.tab-bar')).not.toBeNull();
     });
 
     it('displays US extended-hours badge on Assets list without distorting regular totalBalance', async () => {

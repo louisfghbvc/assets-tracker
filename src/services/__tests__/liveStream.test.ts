@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as proxy from '../proxy';
 import {
+    BINANCE_COMBINED_WS_BASE,
     BINANCE_WS_BASE,
     YAHOO_WS_URL,
     decodeYahooPricingData,
     fetchTwseMisQuotes,
+    parseBinanceCombinedMessage,
     parseBinanceMiniTicker,
     parseTwseMisResponse,
     resolveLiveStreamSource,
     subscribeLiveQuotes,
+    subscribeMultiLiveQuotes,
     toBinanceStreamPair,
     toTwseMisExCh,
     type LiveStreamSource,
@@ -472,6 +475,159 @@ describe('liveStream service', () => {
             expect(MockWebSocket.instances).toHaveLength(2);
 
             handle.close();
+        });
+    });
+
+    describe('subscribeMultiLiveQuotes controller', () => {
+        it('parses Binance combined stream envelopes and ignores unmapped pairs', () => {
+            const pairMap = new Map([
+                ['btcusdt', 'BTC-USD'],
+                ['ethusdt', 'ETH-USD'],
+            ]);
+
+            const tick = parseBinanceCombinedMessage(
+                JSON.stringify({
+                    stream: 'btcusdt@miniTicker',
+                    data: { e: '24hrMiniTicker', E: 1797258800000, s: 'BTCUSDT', c: '47500', o: '46000', v: '900' },
+                }),
+                pairMap,
+            );
+            expect(tick).toMatchObject({
+                symbol: 'BTC-USD',
+                price: 47500,
+                change: 1500,
+                source: 'binance-ws',
+            });
+
+            expect(
+                parseBinanceCombinedMessage(
+                    JSON.stringify({ stream: 'solusdt@miniTicker', data: { c: '180' } }),
+                    pairMap,
+                ),
+            ).toBeNull();
+        });
+
+        it('partitions multi-market watchlist across Yahoo WS, Binance combined WS, and batched TWSE MIS', async () => {
+            vi.useFakeTimers();
+            const proxySpy = vi.spyOn(proxy, 'fetchViaProxy').mockResolvedValue(
+                new Response(
+                    JSON.stringify({
+                        msgArray: [
+                            { c: '2330', ex: 'tse', z: '2055.0', y: '2010.0', v: '5000', tlong: '1797226200000' },
+                        ],
+                    }),
+                ),
+            );
+
+            const states: Array<[LiveStreamState, LiveStreamSource]> = [];
+            const ticks: LiveTick[] = [];
+
+            const handle = subscribeMultiLiveQuotes(
+                ['NVDA', 'TSLA', 'BTC-USD', 'ETH-USD', '2330.TW', 'NVDA'],
+                {
+                    onStateChange: (s, src) => states.push([s, src]),
+                    onTick: (tick) => ticks.push(tick),
+                },
+                {
+                    WebSocketCtor: MockWebSocket as unknown as typeof WebSocket,
+                    twsePollIntervalMs: 5000,
+                    ignoreMarketHours: true,
+                },
+            );
+
+            try {
+                await vi.waitFor(() => expect(proxySpy).toHaveBeenCalledTimes(1));
+                expect(MockWebSocket.instances).toHaveLength(2);
+
+                const yahooWs = MockWebSocket.instances.find((w) => w.url === YAHOO_WS_URL)!;
+                const binanceWs = MockWebSocket.instances.find((w) => w.url.startsWith(BINANCE_COMBINED_WS_BASE))!;
+                expect(yahooWs).toBeDefined();
+                expect(binanceWs.url).toBe(`${BINANCE_COMBINED_WS_BASE}btcusdt@miniTicker/ethusdt@miniTicker`);
+
+                yahooWs.emitOpen();
+                expect(JSON.parse(yahooWs.sent[0])).toEqual({ subscribe: ['NVDA', 'TSLA'] });
+
+                yahooWs.emitMessage(REAL_NVDA_FRAME_B64);
+                binanceWs.emitOpen();
+                binanceWs.emitMessage(
+                    JSON.stringify({
+                        stream: 'ethusdt@miniTicker',
+                        data: { E: 1797258800000, s: 'ETHUSDT', c: '3200.5', o: '3100' },
+                    }),
+                );
+
+                await vi.waitFor(() => expect(ticks).toHaveLength(3));
+                expect(new Set(ticks.map((t) => t.symbol))).toEqual(new Set(['2330.TW', 'NVDA', 'ETH-USD']));
+                expect(states[states.length - 1][0]).toBe('live');
+
+                handle.close();
+                expect(yahooWs.closed).toBe(true);
+                expect(binanceWs.closed).toBe(true);
+            } finally {
+                handle.close();
+            }
+        });
+
+        it('fails crypto over to Yahoo WS when Binance combined stream times out before first tick', () => {
+            vi.useFakeTimers();
+            const ticks: LiveTick[] = [];
+            const handle = subscribeMultiLiveQuotes(
+                ['NVDA', 'BTC-USD'],
+                {
+                    onStateChange: vi.fn(),
+                    onTick: (tick) => ticks.push(tick),
+                },
+                {
+                    WebSocketCtor: MockWebSocket as unknown as typeof WebSocket,
+                    binanceFirstTickTimeoutMs: 400,
+                },
+            );
+
+            const yahooWs = MockWebSocket.instances.find((w) => w.url === YAHOO_WS_URL)!;
+            const binanceWs = MockWebSocket.instances.find((w) => w.url.startsWith(BINANCE_COMBINED_WS_BASE))!;
+            yahooWs.emitOpen();
+            expect(JSON.parse(yahooWs.sent[0])).toEqual({ subscribe: ['NVDA'] });
+
+            // Timeout on Binance fails crypto over to active Yahoo WS subscription
+            vi.advanceTimersByTime(400);
+            expect(binanceWs.closed).toBe(true);
+            expect(JSON.parse(yahooWs.sent[yahooWs.sent.length - 1]).subscribe).toContain('BTC-USD');
+
+            yahooWs.emitMessage(REAL_BTC_FRAME_B64);
+            expect(ticks).toHaveLength(1);
+            expect(ticks[0].symbol).toBe('BTC-USD');
+            expect(ticks[0].source).toBe('yahoo-ws');
+
+            handle.close();
+        });
+
+        it('pauses all multi-stream sockets on tab hidden and cleans up on close', () => {
+            let visibility: DocumentVisibilityState = 'visible';
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => visibility,
+            });
+
+            const handle = subscribeMultiLiveQuotes(
+                ['NVDA', 'BTC-USD'],
+                { onStateChange: vi.fn(), onTick: vi.fn() },
+                { WebSocketCtor: MockWebSocket as unknown as typeof WebSocket },
+            );
+
+            try {
+                expect(MockWebSocket.instances).toHaveLength(2);
+                visibility = 'hidden';
+                document.dispatchEvent(new Event('visibilitychange'));
+                expect(MockWebSocket.instances.every((w) => w.closed)).toBe(true);
+
+                visibility = 'visible';
+                document.dispatchEvent(new Event('visibilitychange'));
+                expect(MockWebSocket.instances).toHaveLength(4);
+            } finally {
+                handle.close();
+            }
+            expect(MockWebSocket.instances[2].closed).toBe(true);
+            expect(MockWebSocket.instances[3].closed).toBe(true);
         });
     });
 });

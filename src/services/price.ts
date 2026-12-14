@@ -14,6 +14,12 @@ export interface PriceResult {
     extendedHours?: ExtendedHoursQuote;
 }
 
+export interface QuoteSnapshot extends PriceResult {
+    previousClose?: number;
+    change?: number;
+    changePercent?: number;
+}
+
 const INTRADAY_PREPOST_INTERVALS = new Set(['1m', '5m', '15m', '30m', '60m']);
 
 export function shouldIncludePrePost(yahooSymbol: string, interval: string): boolean {
@@ -234,6 +240,25 @@ export const priceService = {
     },
 
     async fetchPricesWeb(symbols: string[]): Promise<PriceResult[]> {
+        return this.fetchPricesWebInternal(symbols, false);
+    },
+
+    async fetchQuoteSnapshots(symbols: string[]): Promise<QuoteSnapshot[]> {
+        if (symbols.length === 0) return [];
+
+        try {
+            if (!(window as any).__TAURI_INTERNALS__) {
+                return await this.fetchPricesWebInternal(symbols, true);
+            } else {
+                return await this.fetchPrices(symbols);
+            }
+        } catch (e) {
+            console.error("Quote snapshot fetch failed:", e);
+            return [];
+        }
+    },
+
+    async fetchPricesWebInternal(symbols: string[], includeDelta: boolean): Promise<QuoteSnapshot[]> {
         if (symbols.length === 0) return [];
 
         // Helper function to fetch with timeout (for fallback proxies)
@@ -309,8 +334,23 @@ export const priceService = {
 
         const resultsMap = new Map<string, number>();
         const extendedMap = new Map<string, ExtendedHoursQuote>();
+        const deltaMap = new Map<string, { previousClose?: number; change?: number; changePercent?: number }>();
         const twItems: { original: string; sanitized: string; code: string }[] = [];
         const usCryptoItems: { original: string; sanitized: string; yahoo: string }[] = [];
+
+        const setChartDelta = (orig: string, meta: any, price: number) => {
+            if (!includeDelta || !meta) return;
+            const prevRaw = typeof meta.previousClose === 'number' && Number.isFinite(meta.previousClose) && meta.previousClose > 0
+                ? meta.previousClose
+                : (typeof meta.chartPreviousClose === 'number' && Number.isFinite(meta.chartPreviousClose) && meta.chartPreviousClose > 0
+                    ? meta.chartPreviousClose
+                    : undefined);
+            if (prevRaw !== undefined) {
+                const change = price - prevRaw;
+                const changePercent = (change / prevRaw) * 100;
+                deltaMap.set(orig, { previousClose: prevRaw, change, changePercent });
+            }
+        };
 
         for (const symbol of symbols) {
             const sanitized = symbol.trim().split(/\s+/)[0];
@@ -361,13 +401,23 @@ export const priceService = {
                         const price = parseTwsePrice(msg);
 
                         if (price > 0) {
+                            const prevClose = parseFloat(String(msg?.y ?? '').trim());
+                            const delta = includeDelta && Number.isFinite(prevClose) && prevClose > 0
+                                ? {
+                                    previousClose: prevClose,
+                                    change: price - prevClose,
+                                    changePercent: ((price - prevClose) / prevClose) * 100,
+                                }
+                                : undefined;
                             for (const item of batch) {
                                 if (item.code === code) {
                                     resultsMap.set(item.original, price);
+                                    if (delta) deltaMap.set(item.original, delta);
                                 }
                             }
                             if (batch.length === 1 && !resultsMap.has(batch[0].original)) {
                                 resultsMap.set(batch[0].original, price);
+                                if (delta) deltaMap.set(batch[0].original, delta);
                             }
                         }
                     }
@@ -386,10 +436,30 @@ export const priceService = {
                         fetchJsonFromUrl(otcUrl)
                     ]);
 
-                    const getValidPrice = (arr: any) => Array.isArray(arr) ? arr.map(parseTwsePrice).find((p: number) => p > 0) || 0 : 0;
-                    const price = getValidPrice(tseJson?.msgArray) || getValidPrice(otcJson?.msgArray);
-                    if (price > 0) {
-                        resultsMap.set(item.original, price);
+                    const getValidEntry = (arr: any) => {
+                        if (!Array.isArray(arr)) return null;
+                        for (const m of arr) {
+                            const p = parseTwsePrice(m);
+                            if (p > 0) {
+                                const prevClose = parseFloat(String(m?.y ?? '').trim());
+                                return {
+                                    price: p,
+                                    delta: includeDelta && Number.isFinite(prevClose) && prevClose > 0
+                                        ? {
+                                            previousClose: prevClose,
+                                            change: p - prevClose,
+                                            changePercent: ((p - prevClose) / prevClose) * 100,
+                                        }
+                                        : undefined,
+                                };
+                            }
+                        }
+                        return null;
+                    };
+                    const picked = getValidEntry(tseJson?.msgArray) || getValidEntry(otcJson?.msgArray);
+                    if (picked && picked.price > 0) {
+                        resultsMap.set(item.original, picked.price);
+                        if (picked.delta) deltaMap.set(item.original, picked.delta);
                     }
                 }));
             }
@@ -421,10 +491,28 @@ export const priceService = {
                                 .find(p => typeof p === 'number' && !isNaN(p) && p > 0);
                             if (typeof price === 'number' && price > 0) {
                                 const ext = extractExtendedHoursFromQuote(quote, price);
+                                const prevClose = typeof quote.regularMarketPreviousClose === 'number' && Number.isFinite(quote.regularMarketPreviousClose) && quote.regularMarketPreviousClose > 0
+                                    ? quote.regularMarketPreviousClose
+                                    : (typeof quote.previousClose === 'number' && Number.isFinite(quote.previousClose) && quote.previousClose > 0
+                                        ? quote.previousClose
+                                        : undefined);
+                                const quoteChange = typeof quote.regularMarketChange === 'number' && Number.isFinite(quote.regularMarketChange)
+                                    ? quote.regularMarketChange
+                                    : (prevClose !== undefined ? price - prevClose : undefined);
+                                const quotePct = typeof quote.regularMarketChangePercent === 'number' && Number.isFinite(quote.regularMarketChangePercent)
+                                    ? quote.regularMarketChangePercent
+                                    : (prevClose !== undefined && quoteChange !== undefined ? (quoteChange / prevClose) * 100 : undefined);
                                 for (const b of batch) {
                                     if (b.yahoo.toUpperCase() === sym) {
                                         resultsMap.set(b.original, price);
                                         if (ext) extendedMap.set(b.original, ext);
+                                        if (includeDelta && (prevClose !== undefined || quoteChange !== undefined || quotePct !== undefined)) {
+                                            deltaMap.set(b.original, {
+                                                ...(prevClose !== undefined ? { previousClose: prevClose } : {}),
+                                                ...(quoteChange !== undefined ? { change: quoteChange } : {}),
+                                                ...(quotePct !== undefined ? { changePercent: quotePct } : {}),
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -454,9 +542,11 @@ export const priceService = {
                                     if (chartSym && b.yahoo.toUpperCase() === chartSym) {
                                         resultsMap.set(b.original, chartPrice);
                                         if (ext) extendedMap.set(b.original, ext);
+                                        setChartDelta(b.original, meta, chartPrice);
                                     } else if (!chartSym && batch.length === 1) {
                                         resultsMap.set(b.original, chartPrice);
                                         if (ext) extendedMap.set(b.original, ext);
+                                        setChartDelta(b.original, meta, chartPrice);
                                     }
                                 }
                             }
@@ -489,6 +579,7 @@ export const priceService = {
                         resultsMap.set(item.original, price);
                         const ext = extractExtendedHoursFromChart(chartItem, price);
                         if (ext) extendedMap.set(item.original, ext);
+                        setChartDelta(item.original, meta, price);
                     }
                 }));
             }
@@ -498,15 +589,17 @@ export const priceService = {
         await Promise.all([fetchTaiwanStocks(), fetchUsCryptoStocks()]);
 
         // Preserve input symbol ordering
-        const results: PriceResult[] = [];
+        const results: QuoteSnapshot[] = [];
         for (const sym of symbols) {
             const price = resultsMap.get(sym);
             if (price !== undefined) {
                 const ext = extendedMap.get(sym);
+                const extra = includeDelta ? deltaMap.get(sym) : undefined;
                 results.push({
                     symbol: sym,
                     price,
                     ...(ext ? { extendedHours: ext } : {}),
+                    ...(extra ? extra : {}),
                 });
             }
         }

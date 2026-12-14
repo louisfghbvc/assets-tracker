@@ -47,58 +47,10 @@ import { historyService } from "./services/history";
 import { TrendChart } from "./components/TrendChart";
 import { AnnualHeatmap } from "./components/AnnualHeatmap";
 import { TerminalView } from "./components/TerminalView";
+import { WatchlistView } from "./components/WatchlistView";
 import { AUTO_REFRESH_INTERVAL_MS, isMarketActiveForPolling } from "./utils/marketHours";
 import { symbolsMatch } from "./services/terminalData";
-
-const failedLogos = new Set<string>();
-
-const AssetLogo = ({ symbol, market, fallbackIcon }: { symbol: string, market: string, fallbackIcon: React.ReactNode }) => {
-  const [hasError, setHasError] = useState(false);
-
-  const logoUrl = useMemo(() => {
-    const s = symbol.includes(':') ? symbol.split(':')[1].trim().toUpperCase() : symbol.trim().toUpperCase();
-    const cleanS = s.replace('.TW', '').replace('.TWO', '').trim();
-    const cacheKey = `${market}:${cleanS}`;
-
-    if (failedLogos.has(cacheKey) || hasError) return null;
-
-    if (market === 'TW') {
-      // Skip ETFs (usually starting with 00) for Taiwan to reduce noise
-      if (cleanS.startsWith('00')) return null;
-      // User verified that financialmodelingprep with .TW.png works for 2330.TW
-      return `https://financialmodelingprep.com/image-stock/${cleanS}.TW.png`;
-    }
-
-    if (market === 'US') {
-      return `https://financialmodelingprep.com/image-stock/${cleanS}.png`;
-    }
-
-    if (market === 'Crypto') {
-      const cryptoSymbol = s.split('-')[0].toLowerCase();
-      return `https://raw.githubusercontent.com/spothq/cryptocurrency-icons/master/128/color/${cryptoSymbol}.png`;
-    }
-
-    return null;
-  }, [symbol, market, hasError]);
-
-  if (!logoUrl) return <>{fallbackIcon}</>;
-
-  return (
-    <div className="asset-logo-container">
-      <img
-        src={logoUrl}
-        alt={symbol}
-        onError={() => {
-          const s = symbol.includes(':') ? symbol.split(':')[1].trim().toUpperCase() : symbol.trim().toUpperCase();
-          const cleanS = s.replace('.TW', '').replace('.TWO', '').trim();
-          failedLogos.add(`${market}:${cleanS}`);
-          setHasError(true);
-        }}
-        className="asset-logo-img"
-      />
-    </div>
-  );
-};
+import { AssetLogo } from "./components/AssetLogo";
 
 const COLORS = ["#3b82f6", "#6366f1", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#84cc16", "#06b6d4"];
 const MARKET_COLORS: Record<string, string[]> = {
@@ -134,6 +86,8 @@ function App() {
   const [activeTab, setActiveTab] = useState<'assets' | 'terminal' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
   const previousTabRef = useRef<'assets' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
   const [terminalSymbol, setTerminalSymbol] = useState<string | null>(null);
+  const [isTerminalDetailOpen, setIsTerminalDetailOpen] = useState(false);
+  const terminalEntrySourceRef = useRef<'assets' | 'watchlist' | 'other'>('watchlist');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [marketFilter, setMarketFilter] = useState<string | null>(null);
   const [statsView, setStatsView] = useState<'market' | 'asset'>('asset');
@@ -958,8 +912,12 @@ function App() {
   const openInTerminal = (symbol: string) => {
     if (activeTab !== 'terminal') {
       previousTabRef.current = activeTab;
+      terminalEntrySourceRef.current = activeTab === 'assets' ? 'assets' : 'other';
+    } else {
+      terminalEntrySourceRef.current = 'watchlist';
     }
     setTerminalSymbol(symbol);
+    setIsTerminalDetailOpen(true);
     setActiveTab('terminal');
   };
 
@@ -998,8 +956,10 @@ function App() {
     );
   }
 
+  const isImmersiveTerminal = activeTab === 'terminal' && isTerminalDetailOpen;
+
   return (
-    <div className={`app-container${activeTab === 'terminal' ? ' terminal-active terminal-immersive' : ''}`}>
+    <div className={`app-container${isImmersiveTerminal ? ' terminal-active terminal-immersive' : activeTab === 'terminal' ? ' watchlist-active' : ''}`}>
       {/* Header (hidden in immersive Terminal mode) */}
       {activeTab !== 'terminal' && (
         <header className="header animate-fade-in">
@@ -1829,15 +1789,33 @@ function App() {
         )
       }
 
-      {/* Terminal Tab */}
-      {activeTab === 'terminal' && (
+      {/* Watchlist / Terminal Tab */}
+      {activeTab === 'terminal' && !isTerminalDetailOpen && (
+        <WatchlistView
+          holdings={terminalHoldings}
+          language={language}
+          onSelectSymbol={(sym) => {
+            terminalEntrySourceRef.current = 'watchlist';
+            setTerminalSymbol(sym);
+            setIsTerminalDetailOpen(true);
+          }}
+          onLivePriceUpdate={handleTerminalLivePrice}
+        />
+      )}
+
+      {activeTab === 'terminal' && isTerminalDetailOpen && (
         <TerminalView
           holdings={terminalHoldings}
           initialSymbol={terminalSymbol}
           language={language}
           hideValues={hideValues}
           onInitialSymbolConsumed={handleInitialSymbolConsumed}
-          onClose={() => setActiveTab(previousTabRef.current)}
+          onClose={() => {
+            setIsTerminalDetailOpen(false);
+            if (terminalEntrySourceRef.current !== 'watchlist') {
+              setActiveTab(previousTabRef.current);
+            }
+          }}
           onTogglePrivacy={() => setHideValues((v) => !v)}
           onLivePriceUpdate={handleTerminalLivePrice}
         />
@@ -1877,8 +1855,8 @@ function App() {
         language={language}
       />
 
-      {/* Tab Bar (hidden in immersive Terminal mode) */}
-      {activeTab !== 'terminal' && (
+      {/* Tab Bar (hidden in immersive Terminal detail mode) */}
+      {!isImmersiveTerminal && (
         <nav className="tab-bar">
           <div data-testid="tab-assets" className={`tab-item ${activeTab === 'assets' ? 'active' : ''}`} onClick={() => setActiveTab('assets')}>
             <Wallet size={24} />
@@ -1886,9 +1864,12 @@ function App() {
           </div>
           <div
             data-testid="tab-terminal"
-            className="tab-item"
+            className={`tab-item ${activeTab === 'terminal' ? 'active' : ''}`}
             onClick={() => {
-              previousTabRef.current = activeTab;
+              if (activeTab !== 'terminal') {
+                previousTabRef.current = activeTab;
+              }
+              setIsTerminalDetailOpen(false);
               setActiveTab('terminal');
             }}
           >

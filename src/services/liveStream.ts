@@ -1,4 +1,5 @@
 import { fetchViaProxy } from './proxy';
+import { getMarketSessionState } from '../utils/marketHours';
 
 export type LiveStreamSource = 'yahoo-ws' | 'binance-ws' | 'twse-mis' | 'polling';
 export type LiveStreamState = 'connecting' | 'live' | 'fallback' | 'paused' | 'closed';
@@ -25,6 +26,7 @@ export interface LiveStreamOptions {
     binanceFirstTickTimeoutMs?: number;
     reconnectDelaysMs?: number[];
     maxReconnectAttempts?: number;
+    ignoreMarketHours?: boolean;
 }
 
 export interface LiveStreamHandle {
@@ -33,6 +35,7 @@ export interface LiveStreamHandle {
 
 export const YAHOO_WS_URL = 'wss://streamer.finance.yahoo.com/';
 export const BINANCE_WS_BASE = 'wss://stream.binance.com:9443/ws';
+export const BINANCE_COMBINED_WS_BASE = 'wss://stream.binance.com:9443/stream?streams=';
 export const TWSE_MIS_POLL_INTERVAL_MS = 6_000;
 export const RECONNECT_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -630,6 +633,509 @@ export function subscribeLiveQuotes(
             if (closed) return;
             closed = true;
             cleanupConnection();
+            if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }
+        },
+    };
+}
+
+export function parseBinanceCombinedMessage(
+    raw: string,
+    pairToSymbol: Map<string, string>,
+): LiveTick | null {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return null;
+    }
+
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    const payload = obj.data && typeof obj.data === 'object'
+        ? (obj.data as Record<string, unknown>)
+        : obj;
+
+    let pair = '';
+    if (typeof obj.stream === 'string' && obj.stream.includes('@')) {
+        pair = obj.stream.split('@')[0].trim().toLowerCase();
+    } else if (typeof payload.s === 'string') {
+        pair = payload.s.trim().toLowerCase();
+    }
+    if (!pair) return null;
+
+    const requestedSymbol = pairToSymbol.get(pair);
+    if (!requestedSymbol) return null;
+
+    const price = Number(payload.c);
+    if (!Number.isFinite(price) || price <= 0) return null;
+
+    const open = Number(payload.o);
+    let change: number | undefined;
+    let changePercent: number | undefined;
+    if (Number.isFinite(open) && open > 0) {
+        change = price - open;
+        changePercent = (change / open) * 100;
+    }
+
+    const eventTime = Number(payload.E);
+    const timestampMs = Number.isFinite(eventTime) && eventTime > 0 ? eventTime : Date.now();
+    const volume = Number(payload.v);
+
+    return {
+        symbol: requestedSymbol,
+        price,
+        ...(change !== undefined ? { change, changePercent } : {}),
+        timestampMs,
+        ...(Number.isFinite(volume) && volume >= 0 ? { dayVolume: volume } : {}),
+        session: 'regular',
+        source: 'binance-ws',
+    };
+}
+
+function detachAndCloseWs(ws: WebSocket | null): void {
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+        ws.close();
+    } catch {
+        // Ignore close errors
+    }
+}
+
+type ChannelState = 'idle' | 'connecting' | 'live' | 'fallback';
+
+export function subscribeMultiLiveQuotes(
+    symbols: string[],
+    callbacks: LiveStreamCallbacks,
+    options?: LiveStreamOptions,
+): LiveStreamHandle {
+    const uniqueSymbols: string[] = [];
+    const seenUpper = new Set<string>();
+    for (const raw of symbols) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const upper = trimmed.toUpperCase();
+        if (seenUpper.has(upper)) continue;
+        seenUpper.add(upper);
+        uniqueSymbols.push(trimmed);
+    }
+
+    if (uniqueSymbols.length === 0) {
+        callbacks.onStateChange('fallback', 'polling');
+        return { close: () => {} };
+    }
+
+    const WsCtor = options?.WebSocketCtor
+        ?? (typeof globalThis !== 'undefined' && typeof globalThis.WebSocket === 'function'
+            ? globalThis.WebSocket
+            : undefined);
+    const twsePollIntervalMs = options?.twsePollIntervalMs ?? TWSE_MIS_POLL_INTERVAL_MS;
+    const binanceFirstTickTimeoutMs = options?.binanceFirstTickTimeoutMs ?? 6_000;
+    const reconnectDelaysMs = options?.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+    const maxReconnectAttempts = options?.maxReconnectAttempts ?? 4;
+    const ignoreMarketHours = options?.ignoreMarketHours ?? false;
+
+    const binancePairToSymbol = new Map<string, string>();
+    const twSymbols: string[] = [];
+    const yahooSymbols: string[] = [];
+    const yahooUpperMap = new Map<string, string>();
+
+    for (const sym of uniqueSymbols) {
+        const pair = toBinanceStreamPair(sym);
+        if (pair) {
+            binancePairToSymbol.set(pair, sym);
+        } else if (/\.(TW|TWO)$/i.test(sym)) {
+            twSymbols.push(sym);
+        } else {
+            yahooSymbols.push(sym);
+            yahooUpperMap.set(sym.toUpperCase(), sym);
+        }
+    }
+
+    let closed = false;
+    let cryptoFailedOverToYahoo = false;
+
+    let yahooGen = 0;
+    let yahooAttempts = 0;
+    let yahooWs: WebSocket | null = null;
+    let yahooReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let binanceGen = 0;
+    let binanceAttempts = 0;
+    let binanceWs: WebSocket | null = null;
+    let binanceFirstTickTimer: ReturnType<typeof setTimeout> | null = null;
+    let binanceReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let twseGen = 0;
+    let misFailures = 0;
+    let misTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const channelStates: { yahoo: ChannelState; binance: ChannelState; twse: ChannelState } = {
+        yahoo: 'idle',
+        binance: 'idle',
+        twse: 'idle',
+    };
+
+    let lastEmittedState: LiveStreamState | null = null;
+    let lastEmittedSource: LiveStreamSource | null = null;
+
+    const emitAggregateState = () => {
+        if (closed) return;
+        let nextState: LiveStreamState = 'fallback';
+        let nextSource: LiveStreamSource = 'polling';
+
+        if (channelStates.yahoo === 'live' || channelStates.binance === 'live' || channelStates.twse === 'live') {
+            nextState = 'live';
+            nextSource = channelStates.yahoo === 'live'
+                ? 'yahoo-ws'
+                : channelStates.binance === 'live'
+                    ? 'binance-ws'
+                    : 'twse-mis';
+        } else if (
+            channelStates.yahoo === 'connecting'
+            || channelStates.binance === 'connecting'
+            || channelStates.twse === 'connecting'
+        ) {
+            nextState = 'connecting';
+            nextSource = channelStates.yahoo === 'connecting'
+                ? 'yahoo-ws'
+                : channelStates.binance === 'connecting'
+                    ? 'binance-ws'
+                    : 'twse-mis';
+        }
+
+        if (nextState !== lastEmittedState || nextSource !== lastEmittedSource) {
+            lastEmittedState = nextState;
+            lastEmittedSource = nextSource;
+            callbacks.onStateChange(nextState, nextSource);
+        }
+    };
+
+    const isDocumentHidden = () =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+    const cleanupYahoo = () => {
+        yahooGen += 1;
+        if (yahooReconnectTimer !== null) {
+            clearTimeout(yahooReconnectTimer);
+            yahooReconnectTimer = null;
+        }
+        detachAndCloseWs(yahooWs);
+        yahooWs = null;
+    };
+
+    const cleanupBinance = () => {
+        binanceGen += 1;
+        if (binanceFirstTickTimer !== null) {
+            clearTimeout(binanceFirstTickTimer);
+            binanceFirstTickTimer = null;
+        }
+        if (binanceReconnectTimer !== null) {
+            clearTimeout(binanceReconnectTimer);
+            binanceReconnectTimer = null;
+        }
+        detachAndCloseWs(binanceWs);
+        binanceWs = null;
+    };
+
+    const cleanupTwse = () => {
+        twseGen += 1;
+        if (misTimer !== null) {
+            clearTimeout(misTimer);
+            misTimer = null;
+        }
+    };
+
+    const cleanupAllChannels = () => {
+        cleanupYahoo();
+        cleanupBinance();
+        cleanupTwse();
+        channelStates.yahoo = 'idle';
+        channelStates.binance = 'idle';
+        channelStates.twse = 'idle';
+    };
+
+    const startYahooChannel = () => {
+        if (closed || isDocumentHidden() || yahooSymbols.length === 0) return;
+        cleanupYahoo();
+        const myGen = yahooGen;
+
+        if (!WsCtor) {
+            channelStates.yahoo = 'fallback';
+            emitAggregateState();
+            return;
+        }
+
+        channelStates.yahoo = 'connecting';
+        emitAggregateState();
+
+        let ws: WebSocket;
+        try {
+            ws = new WsCtor(YAHOO_WS_URL);
+        } catch {
+            channelStates.yahoo = 'fallback';
+            emitAggregateState();
+            return;
+        }
+        yahooWs = ws;
+
+        const scheduleReconnect = () => {
+            if (closed || isDocumentHidden() || yahooGen !== myGen) return;
+            cleanupYahoo();
+            channelStates.yahoo = 'fallback';
+            emitAggregateState();
+            if (yahooAttempts < maxReconnectAttempts) {
+                const delay = reconnectDelaysMs[Math.min(yahooAttempts, reconnectDelaysMs.length - 1)] ?? 30_000;
+                yahooAttempts += 1;
+                yahooReconnectTimer = setTimeout(() => {
+                    if (!closed && !isDocumentHidden()) {
+                        startYahooChannel();
+                    }
+                }, delay);
+            }
+        };
+
+        ws.onopen = () => {
+            if (closed || yahooGen !== myGen) return;
+            yahooAttempts = 0;
+            try {
+                ws.send(JSON.stringify({ subscribe: [...yahooSymbols] }));
+            } catch {
+                scheduleReconnect();
+                return;
+            }
+            channelStates.yahoo = 'live';
+            emitAggregateState();
+        };
+
+        ws.onmessage = (event) => {
+            if (closed || yahooGen !== myGen || typeof event.data !== 'string') return;
+            const tick = decodeYahooPricingData(event.data);
+            if (!tick) return;
+            const canonical = yahooUpperMap.get(tick.symbol.toUpperCase());
+            if (!canonical) return;
+            callbacks.onTick({ ...tick, symbol: canonical });
+        };
+
+        ws.onerror = () => {
+            scheduleReconnect();
+        };
+
+        ws.onclose = () => {
+            scheduleReconnect();
+        };
+    };
+
+    const startBinanceChannel = () => {
+        if (closed || isDocumentHidden() || binancePairToSymbol.size === 0 || cryptoFailedOverToYahoo) {
+            return;
+        }
+        cleanupBinance();
+        const myGen = binanceGen;
+
+        if (!WsCtor) {
+            channelStates.binance = 'fallback';
+            emitAggregateState();
+            return;
+        }
+
+        channelStates.binance = 'connecting';
+        emitAggregateState();
+
+        const streams = Array.from(binancePairToSymbol.keys())
+            .map((p) => `${p}@miniTicker`)
+            .join('/');
+        let ws: WebSocket;
+        try {
+            ws = new WsCtor(`${BINANCE_COMBINED_WS_BASE}${streams}`);
+        } catch {
+            cryptoFailedOverToYahoo = true;
+            channelStates.binance = 'idle';
+            for (const sym of binancePairToSymbol.values()) {
+                if (!yahooUpperMap.has(sym.toUpperCase())) {
+                    yahooSymbols.push(sym);
+                    yahooUpperMap.set(sym.toUpperCase(), sym);
+                }
+            }
+            startYahooChannel();
+            return;
+        }
+        binanceWs = ws;
+        let receivedFirstTick = false;
+
+        const failoverToYahoo = () => {
+            if (closed || isDocumentHidden() || binanceGen !== myGen) return;
+            cleanupBinance();
+            cryptoFailedOverToYahoo = true;
+            channelStates.binance = 'idle';
+            const newlyAdded: string[] = [];
+            for (const sym of binancePairToSymbol.values()) {
+                if (!yahooUpperMap.has(sym.toUpperCase())) {
+                    yahooSymbols.push(sym);
+                    yahooUpperMap.set(sym.toUpperCase(), sym);
+                    newlyAdded.push(sym);
+                }
+            }
+            if (channelStates.yahoo === 'live' && yahooWs && newlyAdded.length > 0) {
+                try {
+                    yahooWs.send(JSON.stringify({ subscribe: [...yahooSymbols] }));
+                    emitAggregateState();
+                    return;
+                } catch {
+                    // Re-establish Yahoo socket cleanly below
+                }
+            }
+            startYahooChannel();
+            emitAggregateState();
+        };
+
+        const handleDisconnect = () => {
+            if (closed || isDocumentHidden() || binanceGen !== myGen) return;
+            if (!receivedFirstTick) {
+                failoverToYahoo();
+                return;
+            }
+            cleanupBinance();
+            channelStates.binance = 'fallback';
+            emitAggregateState();
+            if (binanceAttempts < maxReconnectAttempts) {
+                const delay = reconnectDelaysMs[Math.min(binanceAttempts, reconnectDelaysMs.length - 1)] ?? 30_000;
+                binanceAttempts += 1;
+                binanceReconnectTimer = setTimeout(() => {
+                    if (!closed && !isDocumentHidden()) {
+                        startBinanceChannel();
+                    }
+                }, delay);
+            }
+        };
+
+        binanceFirstTickTimer = setTimeout(() => {
+            if (!receivedFirstTick && binanceGen === myGen && !closed && !isDocumentHidden()) {
+                failoverToYahoo();
+            }
+        }, binanceFirstTickTimeoutMs);
+
+        ws.onmessage = (event) => {
+            if (closed || binanceGen !== myGen || typeof event.data !== 'string') return;
+            const tick = parseBinanceCombinedMessage(event.data, binancePairToSymbol);
+            if (!tick) return;
+
+            if (!receivedFirstTick) {
+                receivedFirstTick = true;
+                binanceAttempts = 0;
+                if (binanceFirstTickTimer !== null) {
+                    clearTimeout(binanceFirstTickTimer);
+                    binanceFirstTickTimer = null;
+                }
+                channelStates.binance = 'live';
+                emitAggregateState();
+            }
+            callbacks.onTick(tick);
+        };
+
+        ws.onerror = () => {
+            handleDisconnect();
+        };
+
+        ws.onclose = () => {
+            handleDisconnect();
+        };
+    };
+
+    const startTwseChannel = () => {
+        if (closed || isDocumentHidden() || twSymbols.length === 0) return;
+        if (!ignoreMarketHours && getMarketSessionState('TW', twSymbols[0]) === 'closed') {
+            channelStates.twse = 'idle';
+            emitAggregateState();
+            return;
+        }
+        cleanupTwse();
+        const myGen = twseGen;
+
+        channelStates.twse = 'connecting';
+        emitAggregateState();
+
+        const pollOnce = async () => {
+            if (closed || isDocumentHidden() || twseGen !== myGen) return;
+
+            let ticks: LiveTick[] = [];
+            try {
+                ticks = await fetchTwseMisQuotes(twSymbols);
+            } catch {
+                ticks = [];
+            }
+
+            if (closed || isDocumentHidden() || twseGen !== myGen) return;
+
+            if (ticks.length > 0) {
+                misFailures = 0;
+                channelStates.twse = 'live';
+                emitAggregateState();
+                for (const t of ticks) {
+                    callbacks.onTick(t);
+                }
+                misTimer = setTimeout(() => {
+                    void pollOnce();
+                }, twsePollIntervalMs);
+                return;
+            }
+
+            misFailures += 1;
+            if (misFailures >= 2) {
+                channelStates.twse = 'fallback';
+                emitAggregateState();
+                return;
+            }
+
+            misTimer = setTimeout(() => {
+                void pollOnce();
+            }, twsePollIntervalMs);
+        };
+
+        void pollOnce();
+    };
+
+    const startAllChannels = () => {
+        if (closed || isDocumentHidden()) return;
+        startYahooChannel();
+        startBinanceChannel();
+        startTwseChannel();
+    };
+
+    const handleVisibilityChange = () => {
+        if (closed) return;
+        if (isDocumentHidden()) {
+            cleanupAllChannels();
+        } else {
+            yahooAttempts = 0;
+            binanceAttempts = 0;
+            misFailures = 0;
+            lastEmittedState = null;
+            lastEmittedSource = null;
+            startAllChannels();
+        }
+    };
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    if (!isDocumentHidden()) {
+        startAllChannels();
+    }
+
+    return {
+        close: () => {
+            if (closed) return;
+            closed = true;
+            cleanupAllChannels();
             if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
                 document.removeEventListener('visibilitychange', handleVisibilityChange);
             }
