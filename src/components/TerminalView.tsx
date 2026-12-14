@@ -6,18 +6,22 @@ import { TerminalChart } from './TerminalChart';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
     QUICK_INDEX_CATALOG,
+    fetchLatestTerminalQuote,
     fetchTerminalCandles,
     inferTerminalMarket,
+    isIntradayTimeframe,
     loadMarketColorScheme,
     loadTerminalPreferences,
     loadWatchlist,
     normalizeTerminalSymbol,
+    patchBarsWithLivePrice,
     saveMarketColorScheme,
     saveTerminalPreferences,
     saveWatchlist,
     searchTerminalSymbols,
     symbolsMatch,
     toChartQuerySymbol,
+    updateCachedTerminalPrice,
     type PriceScaleType,
     type TerminalCandle,
     type TerminalDividendEvent,
@@ -26,6 +30,12 @@ import {
     type WatchlistItem,
 } from '../services/terminalData';
 import { translations, type Language } from '../translations';
+import {
+    AUTO_REFRESH_INTERVAL_MS,
+    getIntradayBucketSeconds,
+    getMarketSessionState,
+    type MarketSessionState,
+} from '../utils/marketHours';
 import {
     loadIndicatorSettings,
     sanitizeIndicatorSettings,
@@ -52,6 +62,7 @@ export interface TerminalViewProps {
     onInitialSymbolConsumed?: () => void;
     onClose?: () => void;
     onTogglePrivacy?: () => void;
+    onLivePriceUpdate?: (symbol: string, price: number) => void;
 }
 
 const TIMEFRAMES: TerminalTimeframe[] = ['5m', '15m', '30m', '60m', '1d', '1wk', '1mo'];
@@ -84,6 +95,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     onInitialSymbolConsumed,
     onClose,
     onTogglePrivacy,
+    onLivePriceUpdate,
 }) => {
     const t = translations[language];
 
@@ -114,6 +126,17 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [error, setError] = useState<string | null>(null);
     const [refreshNonce, setRefreshNonce] = useState<number>(0);
     const forceRefreshRef = useRef<boolean>(false);
+    const [marketSession, setMarketSession] = useState<MarketSessionState>(() =>
+        getMarketSessionState(inferTerminalMarket(activeSymbol), activeSymbol),
+    );
+    const barsRef = useRef<TerminalCandle[]>(bars);
+    barsRef.current = bars;
+    const resolvedSymbolRef = useRef<string>(resolvedSymbol);
+    resolvedSymbolRef.current = resolvedSymbol || activeSymbol;
+    const onLivePriceUpdateRef = useRef(onLivePriceUpdate);
+    onLivePriceUpdateRef.current = onLivePriceUpdate;
+    const lastUpdatedAtRef = useRef<number>(Date.now());
+    const silentTickInFlightRef = useRef<boolean>(false);
 
     const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
     const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
@@ -193,6 +216,11 @@ export const TerminalView: FC<TerminalViewProps> = ({
                 setBars(res.bars);
                 setEvents(res.events ?? []);
                 setResolvedSymbol(res.resolvedSymbol);
+                setMarketSession(getMarketSessionState(inferTerminalMarket(res.resolvedSymbol), res.resolvedSymbol));
+                lastUpdatedAtRef.current = Date.now();
+                if (res.bars.length > 0) {
+                    onLivePriceUpdateRef.current?.(res.resolvedSymbol, res.bars[res.bars.length - 1].close);
+                }
                 setLoading(false);
             })
             .catch((err: unknown) => {
@@ -200,6 +228,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                 setBars([]);
                 setEvents([]);
                 setResolvedSymbol(activeSymbol);
+                setMarketSession(getMarketSessionState(inferTerminalMarket(activeSymbol), activeSymbol));
                 setError(err instanceof Error && err.message ? err.message : t.terminalLoadError);
                 setLoading(false);
             });
@@ -208,6 +237,92 @@ export const TerminalView: FC<TerminalViewProps> = ({
             cancelled = true;
         };
     }, [activeSymbol, prefs.timeframe, refreshNonce, t.terminalLoadError]);
+
+    // 30-second silent background quote refresh & visibility catch-up
+    useEffect(() => {
+        const symNow = resolvedSymbol || activeSymbol;
+        setMarketSession(getMarketSessionState(inferTerminalMarket(symNow), symNow));
+
+        if (!prefs.autoRefresh || loading || error || barsRef.current.length === 0) {
+            return;
+        }
+
+        let cancelled = false;
+
+        const runSilentTick = async () => {
+            if (cancelled || silentTickInFlightRef.current) return;
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+            const currentBars = barsRef.current;
+            const sym = resolvedSymbolRef.current;
+            if (!sym || currentBars.length === 0) return;
+
+            const session = getMarketSessionState(inferTerminalMarket(sym), sym);
+            setMarketSession(session);
+            if (session === 'closed') return;
+
+            silentTickInFlightRef.current = true;
+            try {
+                const lastBar = currentBars[currentBars.length - 1];
+                let nextBars = currentBars;
+                if (isIntradayTimeframe(prefs.timeframe)) {
+                    const bucketSec = getIntradayBucketSeconds(prefs.timeframe);
+                    if (bucketSec && Math.floor(Date.now() / 1000) >= lastBar.timestamp + bucketSec) {
+                        try {
+                            const refreshed = await fetchTerminalCandles(sym, prefs.timeframe, { forceRefresh: true });
+                            if (cancelled) return;
+                            if (refreshed.bars.length > 0) {
+                                nextBars = refreshed.bars;
+                                setBars(refreshed.bars);
+                                setEvents(refreshed.events ?? []);
+                                setResolvedSymbol(refreshed.resolvedSymbol);
+                            }
+                        } catch {
+                            // Ignore transient boundary refresh failure
+                        }
+                    }
+                }
+
+                const livePrice = await fetchLatestTerminalQuote(sym);
+                if (cancelled) return;
+                if (livePrice !== null && livePrice > 0) {
+                    setBars((prev) => patchBarsWithLivePrice(prev.length > 0 ? prev : nextBars, livePrice));
+                    updateCachedTerminalPrice(sym, prefs.timeframe, livePrice);
+                    lastUpdatedAtRef.current = Date.now();
+                    onLivePriceUpdateRef.current?.(sym, livePrice);
+                }
+            } catch {
+                // Keep existing chart & quote untouched on transient network error
+            } finally {
+                silentTickInFlightRef.current = false;
+            }
+        };
+
+        const intervalId = window.setInterval(() => {
+            void runSilentTick();
+        }, AUTO_REFRESH_INTERVAL_MS);
+
+        const handleVisibilityChange = () => {
+            if (
+                document.visibilityState === 'visible'
+                && Date.now() - lastUpdatedAtRef.current >= AUTO_REFRESH_INTERVAL_MS
+            ) {
+                void runSilentTick();
+            }
+        };
+
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', handleVisibilityChange);
+        }
+
+        return () => {
+            cancelled = true;
+            window.clearInterval(intervalId);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }
+        };
+    }, [prefs.autoRefresh, prefs.timeframe, resolvedSymbol, activeSymbol, loading, error]);
 
     // Debounced live search when Search modal is open
     useEffect(() => {
@@ -365,6 +480,22 @@ export const TerminalView: FC<TerminalViewProps> = ({
         wr: t.terminalSubWr,
     };
 
+    const liveStatusClass = !prefs.autoRefresh
+        ? 'paused'
+        : marketSession === 'closed'
+            ? 'closed'
+            : 'active';
+    const liveStatusLabel = !prefs.autoRefresh
+        ? t.terminalLivePaused
+        : marketSession === 'closed'
+            ? t.terminalLiveClosed
+            : t.terminalLiveAuto;
+    const liveStatusTitle = !prefs.autoRefresh
+        ? t.terminalLiveToggleOff
+        : marketSession === 'closed'
+            ? t.terminalLiveClosedHint
+            : t.terminalLiveToggleOn;
+
     return (
         <section
             className={`terminal-view terminal-immersive-shell color-scheme-${colorScheme}`}
@@ -393,6 +524,18 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         <span className="terminal-title-code" data-testid="terminal-active-symbol">
                             {currentSymbolKey}
                         </span>
+                    </button>
+                    <button
+                        type="button"
+                        className={`terminal-live-pill ${liveStatusClass}`}
+                        data-testid="terminal-live-toggle"
+                        aria-pressed={prefs.autoRefresh}
+                        aria-label={liveStatusTitle}
+                        title={liveStatusTitle}
+                        onClick={() => updatePrefs({ autoRefresh: !prefs.autoRefresh })}
+                    >
+                        <span className="terminal-live-dot" aria-hidden="true" />
+                        <span>{liveStatusLabel}</span>
                     </button>
                 </div>
 

@@ -257,6 +257,12 @@ export const translations = {
         terminalSmvLossShort: "L",
         terminalLiqHigh: "LIQ H",
         terminalLiqLow: "LIQ L",
+        terminalLiveAuto: "30s",
+        terminalLiveClosed: "Closed",
+        terminalLivePaused: "Paused",
+        terminalLiveToggleOn: "Auto-refresh every 30s (click to pause)",
+        terminalLiveToggleOff: "Auto-refresh paused (click to resume)",
+        terminalLiveClosedHint: "Market closed — auto-refresh paused",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -514,5 +520,11 @@ export const translations = {
         terminalSmvLossShort: "虧",
         terminalLiqHigh: "高流動池",
         terminalLiqLow: "低流動池",
+        terminalLiveAuto: "30s",
+        terminalLiveClosed: "休市",
+        terminalLivePaused: "暫停",
+        terminalLiveToggleOn: "每 30 秒自動更新（點擊暫停）",
+        terminalLiveToggleOff: "已暫停自動更新（點擊開啟）",
+        terminalLiveClosedHint: "目前休市中，暫停自動輪詢",
     }
 };

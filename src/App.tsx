@@ -45,6 +45,8 @@ import { historyService } from "./services/history";
 import { TrendChart } from "./components/TrendChart";
 import { AnnualHeatmap } from "./components/AnnualHeatmap";
 import { TerminalView } from "./components/TerminalView";
+import { AUTO_REFRESH_INTERVAL_MS, isMarketActiveForPolling } from "./utils/marketHours";
+import { symbolsMatch } from "./services/terminalData";
 
 const failedLogos = new Set<string>();
 
@@ -200,6 +202,12 @@ function App() {
   }, []);
 
   const isMountedRef = useRef(true);
+  const isRefreshingRef = useRef(false);
+  isRefreshingRef.current = isRefreshing;
+  const syncingExchangeIdRef = useRef<number | null>(null);
+  syncingExchangeIdRef.current = syncingExchangeId;
+  const silentRefreshInFlightRef = useRef(false);
+  const lastSilentRefreshAtRef = useRef(Date.now());
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -586,6 +594,7 @@ function App() {
       }
 
       if (!isMountedRef.current || typeof window === 'undefined') return;
+      lastSilentRefreshAtRef.current = Date.now();
       setSyncStatus(t('refreshComplete'));
 
       // Save a snapshot of the current balance to history
@@ -641,6 +650,149 @@ function App() {
       }
     }
   };
+
+  const silentRefreshAssetPrices = useCallback(async () => {
+    if (
+      !isMountedRef.current
+      || typeof window === 'undefined'
+      || isRefreshingRef.current
+      || syncingExchangeIdRef.current !== null
+      || silentRefreshInFlightRef.current
+    ) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+
+    silentRefreshInFlightRef.current = true;
+    try {
+      const allAssets = await db.assets.toArray();
+      if (!isMountedRef.current || typeof window === 'undefined') return;
+
+      const openAssets = allAssets.filter((asset) => {
+        const sym = asset.symbol?.trim() || '';
+        return sym.length > 0 && isMarketActiveForPolling(asset.market, sym);
+      });
+      const uniqueSymbols = Array.from(new Set(openAssets.map((asset) => asset.symbol.trim())));
+      if (uniqueSymbols.length === 0) return;
+
+      const prices = await priceService.fetchPrices(uniqueSymbols);
+      if (!isMountedRef.current || typeof window === 'undefined' || prices.length === 0) return;
+
+      const priceMap = new Map<string, number>();
+      for (const p of prices) {
+        const trimmed = p.symbol.trim();
+        priceMap.set(trimmed, p.price);
+        priceMap.set(trimmed.toUpperCase(), p.price);
+      }
+      const now = Date.now();
+
+      await db.transaction('rw', db.assets, async () => {
+        const updates = allAssets
+          .filter((asset) => {
+            if (asset.id === undefined) return false;
+            const sym = asset.symbol.trim();
+            const p = priceMap.get(sym) ?? priceMap.get(sym.toUpperCase());
+            return typeof p === 'number' && !isNaN(p) && p > 0 && asset.currentPrice !== p;
+          })
+          .map((asset) => {
+            const sym = asset.symbol.trim();
+            const price = (priceMap.get(sym) ?? priceMap.get(sym.toUpperCase()))!;
+            return {
+              key: asset.id!,
+              changes: {
+                currentPrice: price,
+                lastUpdated: now,
+              },
+            };
+          });
+
+        if (updates.length > 0) {
+          if (typeof db.assets.bulkUpdate === 'function') {
+            await db.assets.bulkUpdate(updates);
+          } else {
+            for (const u of updates) {
+              await db.assets.update(u.key, u.changes);
+            }
+          }
+        }
+      });
+
+      lastSilentRefreshAtRef.current = now;
+    } catch {
+      // Silent background refresh ignores transient errors
+    } finally {
+      silentRefreshInFlightRef.current = false;
+    }
+  }, []);
+
+  const handleTerminalLivePrice = useCallback(async (symbol: string, price: number) => {
+    if (!isMountedRef.current || typeof window === 'undefined') return;
+    if (!Number.isFinite(price) || price <= 0 || !symbol.trim()) return;
+    try {
+      const allAssets = await db.assets.toArray();
+      if (!isMountedRef.current || typeof window === 'undefined') return;
+      const now = Date.now();
+      const updates = allAssets
+        .filter(
+          (asset) =>
+            asset.id !== undefined
+            && symbolsMatch(asset.symbol, symbol)
+            && asset.currentPrice !== price,
+        )
+        .map((asset) => ({
+          key: asset.id!,
+          changes: {
+            currentPrice: price,
+            lastUpdated: now,
+          },
+        }));
+
+      if (updates.length === 0) return;
+      await db.transaction('rw', db.assets, async () => {
+        if (typeof db.assets.bulkUpdate === 'function') {
+          await db.assets.bulkUpdate(updates);
+        } else {
+          for (const u of updates) {
+            await db.assets.update(u.key, u.changes);
+          }
+        }
+      });
+    } catch {
+      // Ignore transient Dexie sync-back errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!accessToken || !hasInitialRefreshed || activeTab === 'terminal') {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      void silentRefreshAssetPrices();
+    }, AUTO_REFRESH_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible'
+        && Date.now() - lastSilentRefreshAtRef.current >= AUTO_REFRESH_INTERVAL_MS
+      ) {
+        void silentRefreshAssetPrices();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [accessToken, hasInitialRefreshed, activeTab, silentRefreshAssetPrices]);
 
   const totalBalance = assets?.reduce((sum, asset) => {
     const value = (asset.currentPrice || 0) * asset.quantity;
@@ -1574,6 +1726,7 @@ function App() {
           onInitialSymbolConsumed={handleInitialSymbolConsumed}
           onClose={() => setActiveTab(previousTabRef.current)}
           onTogglePrivacy={() => setHideValues((v) => !v)}
+          onLivePriceUpdate={handleTerminalLivePrice}
         />
       )}
 

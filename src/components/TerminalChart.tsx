@@ -235,6 +235,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     const costLineRef = useRef<IPriceLine | null>(null);
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const lastMarkerSigRef = useRef<string>('');
+    const lastSeriesIdentityRef = useRef<string>('');
     const updateMarkersFnRef = useRef<() => void>(() => {});
     const rafSyncRef = useRef<number | null>(null);
 
@@ -434,6 +435,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         overlaySeriesRef.current.clear();
         subSeriesRef.current = [];
         lastMarkerSigRef.current = '';
+        lastSeriesIdentityRef.current = '';
 
         markersPluginRef.current = typeof createSeriesMarkers === 'function'
             ? createSeriesMarkers(series, [])
@@ -558,7 +560,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         });
     }, [scaleMode, locale, isIntraday]);
 
-    // Update candlesticks + initial zoom + markers
+    // Update candlesticks + initial zoom (preserved across silent quote updates) + markers
     useEffect(() => {
         const chart = chartRef.current;
         const series = seriesRef.current;
@@ -574,19 +576,26 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             })),
         );
 
-        const defaultVisible = getDefaultVisibleCount();
-        if (bars.length > defaultVisible) {
-            chart.timeScale().setVisibleLogicalRange({
-                from: bars.length - defaultVisible,
-                to: bars.length + 2,
-            });
-        } else {
-            chart.timeScale().fitContent();
+        const seriesIdentity = `${symbol}:${timeframe}:${locale}:${isIntraday}`;
+        if (bars.length > 0 && lastSeriesIdentityRef.current !== seriesIdentity) {
+            lastSeriesIdentityRef.current = seriesIdentity;
+            const defaultVisible = getDefaultVisibleCount();
+            if (bars.length > defaultVisible) {
+                chart.timeScale().setVisibleLogicalRange({
+                    from: bars.length - defaultVisible,
+                    to: bars.length + 2,
+                });
+            } else {
+                chart.timeScale().fitContent();
+            }
+        } else if (bars.length === 0) {
+            lastSeriesIdentityRef.current = '';
         }
 
         lastMarkerSigRef.current = '';
-        syncMarkers();
-    }, [bars, timeframe, locale, isIntraday, syncMarkers]);
+        updateMarkersFnRef.current();
+        setOverlayTick((n) => n + 1);
+    }, [bars, symbol, timeframe, locale, isIntraday]);
 
     // Update markers when events/colorScheme change without reloading bars
     useEffect(() => {
