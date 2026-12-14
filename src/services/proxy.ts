@@ -1,7 +1,12 @@
 const workerProxyUrl = import.meta.env.VITE_CORS_PROXY_URL;
 
-export async function fetchViaProxy(url: string, timeoutMs = 5000): Promise<Response | null> {
-    if (!workerProxyUrl) return null;
+export interface ProxyFetchResult {
+    response: Response | null;
+    status?: number;
+}
+
+export async function fetchViaProxyDetailed(url: string, timeoutMs = 5000): Promise<ProxyFetchResult> {
+    if (!workerProxyUrl) return { response: null };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -12,9 +17,16 @@ export async function fetchViaProxy(url: string, timeoutMs = 5000): Promise<Resp
             signal: controller.signal,
         });
         clearTimeout(timeout);
-        return response.ok ? response : null;
+        return response.ok
+            ? { response, status: response.status }
+            : { response: null, status: response.status };
     } catch {
         clearTimeout(timeout);
-        return null;
+        return { response: null };
     }
+}
+
+export async function fetchViaProxy(url: string, timeoutMs = 5000): Promise<Response | null> {
+    const result = await fetchViaProxyDetailed(url, timeoutMs);
+    return result.response;
 }

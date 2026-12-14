@@ -156,6 +156,37 @@ describe('googleSheetsService', () => {
         expect(putCall).toBeDefined();
     });
 
+    it('should fetch spreadsheet metadata only once when clearing multiple existing sheets', async () => {
+        (globalThis.fetch as any).mockImplementation((url: string) => {
+            if (url.includes('fields=sheets')) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        sheets: [
+                            { properties: { title: 'Portfolio' } },
+                            { properties: { title: 'ExchangeConfigs' } },
+                            { properties: { title: 'History' } },
+                            { properties: { title: 'SellRecords' } },
+                        ],
+                    }),
+                });
+            }
+            return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        });
+
+        await googleSheetsService.clearSheet('token', 'id');
+
+        const metaCalls = (globalThis.fetch as any).mock.calls.filter((call: any) =>
+            call[0]?.includes('fields=sheets')
+        );
+        const clearCalls = (globalThis.fetch as any).mock.calls.filter((call: any) =>
+            call[1]?.method === 'POST' && call[0]?.includes(':clear')
+        );
+        expect(metaCalls).toHaveLength(1);
+        expect(clearCalls).toHaveLength(4);
+    });
+
     it('should include purchaseDate as 10th column with PurchaseDate header and DateReadable as 11th', async () => {
         const ts = 1700000000000;
         const mockAssets = [{

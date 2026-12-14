@@ -22,11 +22,20 @@ export const syncService = {
             }
 
             // Overwrite cloud with local data
-            await googleSheetsService.clearSheet(accessToken, spreadsheetId);
-            await googleSheetsService.updatePortfolio(accessToken, spreadsheetId, localAssets);
-            await googleSheetsService.updateExchanges(accessToken, spreadsheetId, localExchanges);
-            await googleSheetsService.updateHistory(accessToken, spreadsheetId, localHistory);
-            await googleSheetsService.updateSellRecords(accessToken, spreadsheetId, localSellRecords);
+            const existingSheets = await googleSheetsService.getExistingSheetTitles(accessToken, spreadsheetId);
+            await googleSheetsService.clearSheet(accessToken, spreadsheetId, existingSheets);
+            const readySheets = await googleSheetsService.ensureSheetsExist(
+                accessToken,
+                spreadsheetId,
+                ['Portfolio', 'ExchangeConfigs', 'History', 'SellRecords'],
+                existingSheets
+            );
+            await Promise.all([
+                googleSheetsService.updatePortfolio(accessToken, spreadsheetId, localAssets, readySheets),
+                googleSheetsService.updateExchanges(accessToken, spreadsheetId, localExchanges, readySheets),
+                googleSheetsService.updateHistory(accessToken, spreadsheetId, localHistory, readySheets),
+                googleSheetsService.updateSellRecords(accessToken, spreadsheetId, localSellRecords, readySheets),
+            ]);
 
             await db.syncLogs.add({
                 lastSyncTime: Date.now(),
@@ -46,20 +55,19 @@ export const syncService = {
             const spreadsheetId = await googleSheetsService.findOrCreateSpreadsheet(accessToken);
             if (!spreadsheetId) throw new Error("Cloud database not found");
 
-            // 1. Fetch Assets
-            const allRows = await googleSheetsService.fetchPortfolio(accessToken, spreadsheetId);
+            const existingSheets = await googleSheetsService.getExistingSheetTitles(accessToken, spreadsheetId);
+
+            // Fetch all sheets concurrently
+            const [allRows, exchangeRows, historyRows, sellRecordRows] = await Promise.all([
+                googleSheetsService.fetchPortfolio(accessToken, spreadsheetId, existingSheets),
+                googleSheetsService.fetchExchanges(accessToken, spreadsheetId, existingSheets),
+                googleSheetsService.fetchHistory(accessToken, spreadsheetId, existingSheets),
+                googleSheetsService.fetchSellRecords(accessToken, spreadsheetId, existingSheets),
+            ]);
+
             const portfolioAssets = this.parsePortfolioRows(allRows);
-
-            // 2. Fetch Exchanges
-            const exchangeRows = await googleSheetsService.fetchExchanges(accessToken, spreadsheetId);
             const importedExchanges = this.parseExchangeRows(exchangeRows);
-
-            // 3. Fetch History
-            const historyRows = await googleSheetsService.fetchHistory(accessToken, spreadsheetId);
             const importedHistory = this.parseHistoryRows(historyRows);
-
-            // 4. Fetch SellRecords
-            const sellRecordRows = await googleSheetsService.fetchSellRecords(accessToken, spreadsheetId);
             const importedSellRecords = this.parseSellRecordRows(sellRecordRows);
 
             // 5. Update local database

@@ -1,4 +1,4 @@
-import { fetchViaProxy } from './proxy';
+import { fetchViaProxy, fetchViaProxyDetailed } from './proxy';
 
 export interface ExtendedHoursQuote {
     session: 'pre' | 'post';
@@ -177,6 +177,11 @@ export interface CandleData {
 }
 
 const BENCHMARK_CACHE_TTL_MS = 60 * 60 * 1000;
+const V7_QUOTE_COOLDOWN_MS = 10 * 60 * 1000;
+
+function isUpstreamAuthErrorJson(json: any): boolean {
+    return json?.finance?.error?.code === 'Unauthorized';
+}
 
 export function parseTwsePrice(msg: any): number {
     if (!msg) return 0;
@@ -199,6 +204,8 @@ export function parseTwsePrice(msg: any): number {
 }
 
 export const priceService = {
+    _v7QuoteBlockedUntil: 0,
+
     async fetchExchangeRate(): Promise<number> {
         try {
             if (!(window as any).__TAURI_INTERNALS__) {
@@ -283,15 +290,21 @@ export const priceService = {
 
         const fetchJsonFromUrl = async (targetUrl: string, timeoutMs = 5000): Promise<any> => {
             // Try Cloudflare Worker first
-            const workerResponse = await fetchViaProxy(targetUrl, timeoutMs);
-            if (workerResponse) {
+            const workerResult = await fetchViaProxyDetailed(targetUrl, timeoutMs);
+            if (workerResult.status === 401 || workerResult.status === 403) {
+                return { __upstreamAuthError: true };
+            }
+            if (workerResult.response) {
                 try {
-                    const text = await workerResponse.text();
+                    const text = await workerResult.response.text();
                     let json: any;
                     try {
                         json = JSON.parse(text);
                         if (json && json.contents) {
                             try { json = JSON.parse(json.contents); } catch {}
+                        }
+                        if (isUpstreamAuthErrorJson(json)) {
+                            return { __upstreamAuthError: true };
                         }
                         if (json && !json.error && !json.finance?.error && !json.chart?.error && !json.quoteResponse?.error) {
                             return json;
@@ -300,12 +313,16 @@ export const priceService = {
                 } catch {}
             }
 
-            // Try fallback proxies
+            // Try fallback proxies with bounded per-proxy timeout
+            const proxyTimeoutMs = Math.min(timeoutMs, 3000);
             for (let i = 0; i < fallbackProxies.length; i++) {
                 const proxy = fallbackProxies[i];
                 const fullUrl = proxy + encodeURIComponent(targetUrl);
                 try {
-                    const res = await fetchWithTimeout(fullUrl, timeoutMs);
+                    const res = await fetchWithTimeout(fullUrl, proxyTimeoutMs);
+                    if (res.status === 401 || res.status === 403) {
+                        return { __upstreamAuthError: true };
+                    }
                     if (!res.ok) continue;
 
                     const text = await res.text();
@@ -318,6 +335,9 @@ export const priceService = {
                         json = JSON.parse(text);
                         if (json && json.contents) {
                             try { json = JSON.parse(json.contents); } catch {}
+                        }
+                        if (isUpstreamAuthErrorJson(json)) {
+                            return { __upstreamAuthError: true };
                         }
                         if (json && !json.error && !json.finance?.error && !json.chart?.error && !json.quoteResponse?.error) {
                             return json;
@@ -392,7 +412,7 @@ export const priceService = {
                 const targetUrl = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${exCh}&json=1&_=${timestamp}`;
 
                 const json = await fetchJsonFromUrl(targetUrl);
-                if (json && Array.isArray(json.msgArray)) {
+                if (json && !json.__upstreamAuthError && Array.isArray(json.msgArray)) {
                     for (const msg of json.msgArray) {
                         const rawC = msg.c != null ? String(msg.c).trim() : '';
                         const rawAt = msg['@'] != null ? String(msg['@']).trim().split('.')[0] : '';
@@ -475,14 +495,20 @@ export const priceService = {
                 batches.push(usCryptoItems.slice(i, i + BATCH_SIZE));
             }
 
-            await Promise.all(batches.map(async batch => {
-                const uniqueSymbols = Array.from(new Set(batch.map(b => b.yahoo)));
-                const symbolsParam = uniqueSymbols.join(',');
-                const batchQuoteUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbolsParam}&_=${timestamp}`;
+            const skipV7Quote = Date.now() < priceService._v7QuoteBlockedUntil;
+            if (!skipV7Quote) {
+                await Promise.all(batches.map(async batch => {
+                    const uniqueSymbols = Array.from(new Set(batch.map(b => b.yahoo)));
+                    const symbolsParam = uniqueSymbols.join(',');
+                    const batchQuoteUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbolsParam}&_=${timestamp}`;
 
-                const json = await fetchJsonFromUrl(batchQuoteUrl);
+                    const json = await fetchJsonFromUrl(batchQuoteUrl);
+                    if (json?.__upstreamAuthError) {
+                        priceService._v7QuoteBlockedUntil = Date.now() + V7_QUOTE_COOLDOWN_MS;
+                        return;
+                    }
 
-                if (json) {
+                    if (json) {
                     // Check quoteResponse (multi-symbol quote format)
                     if (json.quoteResponse && Array.isArray(json.quoteResponse.result)) {
                         for (const quote of json.quoteResponse.result) {
@@ -550,10 +576,11 @@ export const priceService = {
                                     }
                                 }
                             }
+                            }
                         }
                     }
-                }
-            }));
+                }));
+            }
 
             // Concurrent fallback for any unresolved US / Crypto symbols
             const missing = usCryptoItems.filter(item => !resultsMap.has(item.original));
@@ -561,7 +588,7 @@ export const priceService = {
                 await Promise.all(missing.map(async item => {
                     const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${item.yahoo}?interval=1d&range=1d&includePrePost=true&_=${timestamp}`;
                     const json = await fetchJsonFromUrl(chartUrl);
-                    const chartItem = json?.chart?.result?.[0];
+                    const chartItem = !json?.__upstreamAuthError ? json?.chart?.result?.[0] : undefined;
                     const meta = chartItem?.meta;
                     let price = (typeof meta?.regularMarketPrice === 'number' && meta.regularMarketPrice > 0)
                         ? meta.regularMarketPrice

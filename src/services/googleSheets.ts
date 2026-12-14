@@ -15,33 +15,42 @@ export interface GoogleSheetAsset {
 }
 
 export const googleSheetsService = {
-    async fetchPortfolio(accessToken: string, spreadsheetId: string) {
-        return this.fetchSheetValues(accessToken, spreadsheetId, SHEET_NAME);
+    async getExistingSheetTitles(accessToken: string, spreadsheetId: string): Promise<Set<string>> {
+        const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(title))`, {
+            headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (metaRes.status === 401) throw new Error("UNAUTHORIZED");
+        const metaData = await metaRes.json();
+        const titles = new Set<string>();
+        for (const s of metaData.sheets || []) {
+            if (s?.properties?.title) {
+                titles.add(s.properties.title);
+            }
+        }
+        return titles;
     },
 
-    async fetchExchanges(accessToken: string, spreadsheetId: string) {
-        return this.fetchSheetValues(accessToken, spreadsheetId, CONFIG_SHEET_NAME);
+    async fetchPortfolio(accessToken: string, spreadsheetId: string, existingSheets?: Set<string>) {
+        return this.fetchSheetValues(accessToken, spreadsheetId, SHEET_NAME, existingSheets);
     },
 
-    async fetchHistory(accessToken: string, spreadsheetId: string) {
-        return this.fetchSheetValues(accessToken, spreadsheetId, HISTORY_SHEET_NAME);
+    async fetchExchanges(accessToken: string, spreadsheetId: string, existingSheets?: Set<string>) {
+        return this.fetchSheetValues(accessToken, spreadsheetId, CONFIG_SHEET_NAME, existingSheets);
     },
 
-    async fetchSellRecords(accessToken: string, spreadsheetId: string) {
-        return this.fetchSheetValues(accessToken, spreadsheetId, SELL_RECORDS_SHEET_NAME);
+    async fetchHistory(accessToken: string, spreadsheetId: string, existingSheets?: Set<string>) {
+        return this.fetchSheetValues(accessToken, spreadsheetId, HISTORY_SHEET_NAME, existingSheets);
     },
 
-    async fetchSheetValues(accessToken: string, spreadsheetId: string, sheetName: string) {
+    async fetchSellRecords(accessToken: string, spreadsheetId: string, existingSheets?: Set<string>) {
+        return this.fetchSheetValues(accessToken, spreadsheetId, SELL_RECORDS_SHEET_NAME, existingSheets);
+    },
+
+    async fetchSheetValues(accessToken: string, spreadsheetId: string, sheetName: string, existingSheets?: Set<string>) {
         try {
             // Check if sheet exists
-            const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(title))`, {
-                headers: { Authorization: `Bearer ${accessToken}` }
-            });
-            if (metaRes.status === 401) throw new Error("UNAUTHORIZED");
-            const metaData = await metaRes.json();
-            const sheetExists = metaData.sheets?.some((s: any) => s.properties.title === sheetName);
-
-            if (!sheetExists) return [];
+            const titles = existingSheets ?? await this.getExistingSheetTitles(accessToken, spreadsheetId);
+            if (!titles.has(sheetName)) return [];
 
             const response = await fetch(
                 `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${sheetName}!A1:Z2000`,
@@ -63,8 +72,8 @@ export const googleSheetsService = {
         }
     },
 
-    async updatePortfolio(accessToken: string, spreadsheetId: string, assets: any[]) {
-        await this.ensureSheetExists(accessToken, spreadsheetId, SHEET_NAME);
+    async updatePortfolio(accessToken: string, spreadsheetId: string, assets: any[], existingSheets?: Set<string>) {
+        await this.ensureSheetExists(accessToken, spreadsheetId, SHEET_NAME, existingSheets);
         const values = assets.map(asset => [
             asset.recordId,
             asset.symbol,
@@ -89,8 +98,8 @@ export const googleSheetsService = {
         return this.updateSheetValues(accessToken, spreadsheetId, SHEET_NAME, body, assets.length + 1, 'K');
     },
 
-    async updateExchanges(accessToken: string, spreadsheetId: string, configs: any[]) {
-        await this.ensureSheetExists(accessToken, spreadsheetId, CONFIG_SHEET_NAME);
+    async updateExchanges(accessToken: string, spreadsheetId: string, configs: any[], existingSheets?: Set<string>) {
+        await this.ensureSheetExists(accessToken, spreadsheetId, CONFIG_SHEET_NAME, existingSheets);
         const values = configs.map(config => [
             config.exchangeName,
             config.apiKey,
@@ -108,8 +117,8 @@ export const googleSheetsService = {
         return this.updateSheetValues(accessToken, spreadsheetId, CONFIG_SHEET_NAME, body, configs.length + 1, 'D');
     },
 
-    async updateHistory(accessToken: string, spreadsheetId: string, history: any[]) {
-        await this.ensureSheetExists(accessToken, spreadsheetId, HISTORY_SHEET_NAME);
+    async updateHistory(accessToken: string, spreadsheetId: string, history: any[], existingSheets?: Set<string>) {
+        await this.ensureSheetExists(accessToken, spreadsheetId, HISTORY_SHEET_NAME, existingSheets);
         const values = history.map(record => [
             record.date,
             record.totalValue,
@@ -127,8 +136,8 @@ export const googleSheetsService = {
         return this.updateSheetValues(accessToken, spreadsheetId, HISTORY_SHEET_NAME, body, history.length + 1, 'D');
     },
 
-    async updateSellRecords(accessToken: string, spreadsheetId: string, sellRecords: any[]) {
-        await this.ensureSheetExists(accessToken, spreadsheetId, SELL_RECORDS_SHEET_NAME);
+    async updateSellRecords(accessToken: string, spreadsheetId: string, sellRecords: any[], existingSheets?: Set<string>) {
+        await this.ensureSheetExists(accessToken, spreadsheetId, SELL_RECORDS_SHEET_NAME, existingSheets);
         const values = sellRecords.map(r => [
             r.recordId,
             r.symbol,
@@ -180,15 +189,10 @@ export const googleSheetsService = {
         return response.json();
     },
 
-    async ensureSheetExists(accessToken: string, spreadsheetId: string, sheetName: string) {
-        const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(title))`, {
-            headers: { Authorization: `Bearer ${accessToken}` }
-        });
-        if (metaRes.status === 401) throw new Error("UNAUTHORIZED");
-        const metaData = await metaRes.json();
-        const sheetExists = metaData.sheets?.some((s: any) => s.properties.title === sheetName);
-
-        if (!sheetExists) {
+    async ensureSheetsExist(accessToken: string, spreadsheetId: string, sheetNames: string[], existingSheets?: Set<string>): Promise<Set<string>> {
+        const titles = existingSheets ? new Set(existingSheets) : await this.getExistingSheetTitles(accessToken, spreadsheetId);
+        const missing = sheetNames.filter(name => !titles.has(name));
+        if (missing.length > 0) {
             const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
                 method: 'POST',
                 headers: {
@@ -196,38 +200,41 @@ export const googleSheetsService = {
                     'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({
-                    requests: [{ addSheet: { properties: { title: sheetName } } }]
+                    requests: missing.map(title => ({ addSheet: { properties: { title } } }))
                 })
             });
             if (res.status === 401) throw new Error("UNAUTHORIZED");
+            for (const title of missing) {
+                titles.add(title);
+            }
+        }
+        return titles;
+    },
+
+    async ensureSheetExists(accessToken: string, spreadsheetId: string, sheetName: string, existingSheets?: Set<string>) {
+        if (existingSheets?.has(sheetName)) return;
+        const titles = await this.ensureSheetsExist(accessToken, spreadsheetId, [sheetName], existingSheets);
+        if (existingSheets && titles.has(sheetName)) {
+            existingSheets.add(sheetName);
         }
     },
 
-    async clearSheet(accessToken: string, spreadsheetId: string) {
-        // Clear sheets if they exist
-        for (const name of [SHEET_NAME, CONFIG_SHEET_NAME, HISTORY_SHEET_NAME, SELL_RECORDS_SHEET_NAME]) {
-            // Check if sheet exists before clearing
-            const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(title))`, {
-                headers: { Authorization: `Bearer ${accessToken}` }
-            });
-            if (metaRes.status === 401) throw new Error("UNAUTHORIZED");
-            const metaData = await metaRes.json();
-            const sheetExists = metaData.sheets?.some((s: any) => s.properties.title === name);
-
-            if (sheetExists) {
-                const response = await fetch(
-                    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${name}!A1:Z2000:clear`,
-                    {
-                        method: 'POST',
-                        headers: { Authorization: `Bearer ${accessToken}` },
-                    }
-                );
-
-                if (response.status === 401) {
-                    throw new Error("UNAUTHORIZED");
+    async clearSheet(accessToken: string, spreadsheetId: string, existingSheets?: Set<string>) {
+        const titles = existingSheets ?? await this.getExistingSheetTitles(accessToken, spreadsheetId);
+        const targets = [SHEET_NAME, CONFIG_SHEET_NAME, HISTORY_SHEET_NAME, SELL_RECORDS_SHEET_NAME].filter(name => titles.has(name));
+        await Promise.all(targets.map(async (name) => {
+            const response = await fetch(
+                `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${name}!A1:Z2000:clear`,
+                {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${accessToken}` },
                 }
+            );
+
+            if (response.status === 401) {
+                throw new Error("UNAUTHORIZED");
             }
-        }
+        }));
     },
 
     async findOrCreateSpreadsheet(accessToken: string) {

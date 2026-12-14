@@ -48,8 +48,9 @@ import { TrendChart } from "./components/TrendChart";
 import { AnnualHeatmap } from "./components/AnnualHeatmap";
 import { TerminalView } from "./components/TerminalView";
 import { WatchlistView } from "./components/WatchlistView";
+import { subscribeMultiLiveQuotes, type LiveStreamSource, type LiveStreamState, type LiveTick } from "./services/liveStream";
 import { AUTO_REFRESH_INTERVAL_MS, isMarketActiveForPolling } from "./utils/marketHours";
-import { symbolsMatch } from "./services/terminalData";
+import { loadTerminalPreferences, saveTerminalPreferences, symbolsMatch, toChartQuerySymbol } from "./services/terminalData";
 import { AssetLogo } from "./components/AssetLogo";
 
 const COLORS = ["#3b82f6", "#6366f1", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#84cc16", "#06b6d4"];
@@ -67,6 +68,8 @@ const TREND_RANGE_LABEL_KEYS = {
   MAX: 'rangeMax',
 } as const;
 const MARKET_LABELS: Record<string, string> = { TW: '台股', US: '美股', Crypto: '加密貨幣' };
+const ASSETS_LIVE_FLUSH_MS = 500;
+const LIVE_EXCLUDED_SYMBOLS = new Set(['USD', 'TWD', 'USD-USD', 'TWD-USD', 'USDT', 'USDT-USD', 'USDC', 'USDC-USD']);
 
 function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -79,6 +82,12 @@ function App() {
   const [syncStatus, setSyncStatus] = useState<string>("");
   const [exchangeRate, setExchangeRate] = useState<number>(32.5);
   const [extendedQuotes, setExtendedQuotes] = useState<Record<string, ExtendedHoursQuote>>({});
+  const [assetsAutoLive, setAssetsAutoLive] = useState<boolean>(() => loadTerminalPreferences().autoRefresh);
+  const [assetsLiveState, setAssetsLiveState] = useState<LiveStreamState>('connecting');
+  const [assetsLiveSource, setAssetsLiveSource] = useState<LiveStreamSource>('polling');
+  const [liveAssetPrices, setLiveAssetPrices] = useState<Record<string, number>>({});
+  const [assetFlashMap, setAssetFlashMap] = useState<Record<string, 'up' | 'down'>>({});
+  const [balanceFlash, setBalanceFlash] = useState<'up' | 'down' | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<any>(null);
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
@@ -165,6 +174,18 @@ function App() {
   syncingExchangeIdRef.current = syncingExchangeId;
   const silentRefreshInFlightRef = useRef(false);
   const lastSilentRefreshAtRef = useRef(Date.now());
+  const assetsRef = useRef<Asset[] | undefined>(undefined);
+  const extendedQuotesRef = useRef<Record<string, ExtendedHoursQuote>>(extendedQuotes);
+  extendedQuotesRef.current = extendedQuotes;
+  const liveAssetPricesRef = useRef<Record<string, number>>(liveAssetPrices);
+  liveAssetPricesRef.current = liveAssetPrices;
+  const liveTickTimestampsRef = useRef<Map<string, number>>(new Map());
+  const pendingAssetTicksRef = useRef<Map<string, LiveTick>>(new Map());
+  const assetTickFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAssetTickFlushAtRef = useRef<number>(0);
+  const assetFlashTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const balanceFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevTotalBalanceRef = useRef<number | null>(null);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -225,6 +246,59 @@ function App() {
   };
 
   const assets = useLiveQuery(() => db.assets.toArray());
+  assetsRef.current = assets;
+
+  const effectiveAssets = useMemo(() => {
+    if (!assets) return undefined;
+    if (Object.keys(liveAssetPrices).length === 0) return assets;
+    let changed = false;
+    const next = assets.map((asset) => {
+      const norm = toChartQuerySymbol(asset.symbol);
+      const livePrice = liveAssetPrices[norm];
+      if (
+        typeof livePrice === 'number'
+        && Number.isFinite(livePrice)
+        && livePrice > 0
+        && livePrice !== asset.currentPrice
+      ) {
+        changed = true;
+        return { ...asset, currentPrice: livePrice };
+      }
+      return asset;
+    });
+    return changed ? next : assets;
+  }, [assets, liveAssetPrices]);
+
+  const openHoldingSymbols = useMemo(() => {
+    if (!assets || assets.length === 0) return [];
+    const set = new Set<string>();
+    for (const asset of assets) {
+      const raw = asset.symbol?.trim() || '';
+      if (!raw) continue;
+      const norm = toChartQuerySymbol(raw);
+      if (!norm || LIVE_EXCLUDED_SYMBOLS.has(norm) || LIVE_EXCLUDED_SYMBOLS.has(raw.toUpperCase())) continue;
+      if (isMarketActiveForPolling(asset.market, raw)) {
+        set.add(norm);
+      }
+    }
+    return Array.from(set).sort();
+  }, [assets]);
+  const openHoldingSymbolsKey = openHoldingSymbols.join('|');
+
+  useEffect(() => {
+    if (activeTab === 'assets') {
+      setAssetsAutoLive(loadTerminalPreferences().autoRefresh);
+    }
+  }, [activeTab]);
+
+  const handleToggleAssetsLive = useCallback(() => {
+    setAssetsAutoLive((prev) => {
+      const next = !prev;
+      const currentPrefs = loadTerminalPreferences();
+      saveTerminalPreferences({ ...currentPrefs, autoRefresh: next });
+      return next;
+    });
+  }, []);
   const history = useLiveQuery(() => historyService.getHistory());
   const sellRecords = useLiveQuery(() => db.sellRecords.toArray());
 
@@ -258,7 +332,7 @@ function App() {
   }, [selectedHeatmapDate, activeTab]);
 
   const mergedAssets = useMemo(() => {
-    if (!assets) return [];
+    if (!effectiveAssets) return [];
 
     const groups: Record<string, {
       name: string;
@@ -271,7 +345,7 @@ function App() {
       items: any[];
     }> = {};
 
-    assets.forEach(asset => {
+    effectiveAssets.forEach(asset => {
       // Safety/Fallback: Normalize market in-memory if migration failed
       let currentMarket = asset.market;
       const m = currentMarket?.toUpperCase();
@@ -312,7 +386,7 @@ function App() {
         profitPercent
       };
     });
-  }, [assets]);
+  }, [effectiveAssets]);
 
   const exchangeConfigs = useLiveQuery(() => db.exchangeConfigs.toArray());
 
@@ -323,7 +397,7 @@ function App() {
       'Crypto': { totalValue: 0, totalCost: 0 }
     };
 
-    assets?.forEach(asset => {
+    effectiveAssets?.forEach(asset => {
       let market = asset.market;
       const m = market?.toUpperCase();
       if (m === 'CRYPTO') market = 'Crypto';
@@ -348,7 +422,7 @@ function App() {
         profitPercent
       };
     });
-  }, [assets]);
+  }, [effectiveAssets]);
 
   const fetchExchangeRate = async () => {
     try {
@@ -486,28 +560,54 @@ function App() {
     setSyncStatus(t('refreshing'));
 
     try {
-      setSyncStatus(t('syncingExchanges'));
-      const configs = await db.exchangeConfigs.toArray();
+      const [configs, initialAssets] = await Promise.all([
+        db.exchangeConfigs.toArray(),
+        db.assets.toArray(),
+      ]);
       if (!isMountedRef.current || typeof window === 'undefined') return;
-      if (configs.length > 0) {
-        const results = await Promise.allSettled(
-          configs.map(config => exchangeService.syncBalances(config))
-        );
-        results.forEach((result, index) => {
-          if (result.status === 'rejected') {
-            console.error(`Failed to sync ${configs[index].exchangeName}: ${result.reason?.message || result.reason}`);
-          }
-        });
+
+      const initialSymbols = Array.from(
+        new Set(initialAssets.map(a => a.symbol.trim()).filter(s => s.length > 0))
+      );
+      setSyncStatus(configs.length > 0 ? t('syncingExchanges') : t('refreshingPrices'));
+
+      const ratePromise = fetchExchangeRate();
+      const exchangesPromise = configs.length > 0
+        ? Promise.allSettled(configs.map(config => exchangeService.syncBalances(config)))
+        : Promise.resolve([] as PromiseSettledResult<any>[]);
+      const initialPricesPromise = initialSymbols.length > 0
+        ? priceService.fetchPrices(initialSymbols)
+        : Promise.resolve([] as PriceResult[]);
+
+      const [activeRate, exchangeResults, initialPrices] = await Promise.all([
+        ratePromise,
+        exchangesPromise,
+        initialPricesPromise,
+      ]);
+
+      exchangeResults.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          console.error(`Failed to sync ${configs[index].exchangeName}: ${result.reason?.message || result.reason}`);
+        }
+      });
+
+      if (!isMountedRef.current || typeof window === 'undefined') return;
+      const allAssets = configs.length > 0 ? await db.assets.toArray() : initialAssets;
+      if (!isMountedRef.current || typeof window === 'undefined') return;
+
+      const uniqueSymbols = Array.from(new Set(allAssets.map(a => a.symbol.trim()).filter(s => s.length > 0)));
+      const initialSymbolSet = new Set(initialSymbols);
+      const extraSymbols = uniqueSymbols.filter(s => !initialSymbolSet.has(s));
+
+      let prices = initialPrices;
+      if (extraSymbols.length > 0) {
+        setSyncStatus(t('refreshingPrices'));
+        const extraPrices = await priceService.fetchPrices(extraSymbols);
+        if (!isMountedRef.current || typeof window === 'undefined') return;
+        prices = [...initialPrices, ...extraPrices];
       }
 
-      if (!isMountedRef.current || typeof window === 'undefined') return;
-      setSyncStatus(t('refreshingPrices'));
-      const activeRate = await fetchExchangeRate();
-      const allAssets = await db.assets.toArray();
-      const uniqueSymbols = Array.from(new Set(allAssets.map(a => a.symbol.trim()).filter(s => s.length > 0)));
-
       if (uniqueSymbols.length > 0) {
-        const prices = await priceService.fetchPrices(uniqueSymbols);
         syncExtendedQuotesFromResults(uniqueSymbols, prices);
         if (prices.length > 0) {
           const priceMap = new Map<string, number>();
@@ -552,6 +652,8 @@ function App() {
       }
 
       if (!isMountedRef.current || typeof window === 'undefined') return;
+      setLiveAssetPrices({});
+      liveTickTimestampsRef.current.clear();
       lastSilentRefreshAtRef.current = Date.now();
       setSyncStatus(t('refreshComplete'));
 
@@ -635,18 +737,41 @@ function App() {
       const uniqueSymbols = Array.from(new Set(openAssets.map((asset) => asset.symbol.trim())));
       if (uniqueSymbols.length === 0) return;
 
-      const prices = await priceService.fetchPrices(uniqueSymbols);
-      if (!isMountedRef.current || typeof window === 'undefined') return;
-      syncExtendedQuotesFromResults(uniqueSymbols, prices);
-      if (prices.length === 0) return;
+      const now = Date.now();
+      const freshLiveMap = new Map<string, number>();
+      const symbolsToFetch: string[] = [];
+      for (const sym of uniqueSymbols) {
+        const norm = toChartQuerySymbol(sym);
+        const ts = liveTickTimestampsRef.current.get(norm);
+        const livePrice = liveAssetPricesRef.current[norm];
+        if (
+          ts !== undefined
+          && now - ts < AUTO_REFRESH_INTERVAL_MS
+          && typeof livePrice === 'number'
+          && Number.isFinite(livePrice)
+          && livePrice > 0
+        ) {
+          freshLiveMap.set(sym, livePrice);
+          freshLiveMap.set(sym.toUpperCase(), livePrice);
+        } else {
+          symbolsToFetch.push(sym);
+        }
+      }
 
-      const priceMap = new Map<string, number>();
-      for (const p of prices) {
+      let fetchedPrices: PriceResult[] = [];
+      if (symbolsToFetch.length > 0) {
+        fetchedPrices = await priceService.fetchPrices(symbolsToFetch);
+        if (!isMountedRef.current || typeof window === 'undefined') return;
+        syncExtendedQuotesFromResults(symbolsToFetch, fetchedPrices);
+      }
+
+      const priceMap = new Map<string, number>(freshLiveMap);
+      for (const p of fetchedPrices) {
         const trimmed = p.symbol.trim();
         priceMap.set(trimmed, p.price);
         priceMap.set(trimmed.toUpperCase(), p.price);
       }
-      const now = Date.now();
+      if (priceMap.size === 0) return;
 
       await db.transaction('rw', db.assets, async () => {
         const updates = allAssets
@@ -766,6 +891,14 @@ function App() {
         });
       }
 
+      const normSym = toChartQuerySymbol(symbol);
+      if (normSym) {
+        setLiveAssetPrices((prev) => {
+          if (!(normSym in prev) || prev[normSym] === price) return prev;
+          return { ...prev, [normSym]: price };
+        });
+      }
+
       const now = Date.now();
       const updates = allAssets
         .filter(
@@ -798,7 +931,218 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!accessToken || !hasInitialRefreshed || activeTab === 'terminal') {
+    const clearLiveTimers = () => {
+      pendingAssetTicksRef.current.clear();
+      if (assetTickFlushTimerRef.current !== null) {
+        clearTimeout(assetTickFlushTimerRef.current);
+        assetTickFlushTimerRef.current = null;
+      }
+      for (const tId of assetFlashTimersRef.current.values()) {
+        clearTimeout(tId);
+      }
+      assetFlashTimersRef.current.clear();
+      if (balanceFlashTimerRef.current !== null) {
+        clearTimeout(balanceFlashTimerRef.current);
+        balanceFlashTimerRef.current = null;
+      }
+    };
+
+    if (!accessToken || activeTab !== 'assets') {
+      return clearLiveTimers;
+    }
+
+    if (!assetsAutoLive) {
+      setAssetsLiveState('paused');
+      setAssetsLiveSource('polling');
+      return clearLiveTimers;
+    }
+
+    if (openHoldingSymbols.length === 0) {
+      setAssetsLiveState('closed');
+      setAssetsLiveSource('polling');
+      return clearLiveTimers;
+    }
+
+    let cancelled = false;
+
+    const scheduleAssetFlashClear = (assetSymbol: string, dir: 'up' | 'down') => {
+      setAssetFlashMap((prev) => ({ ...prev, [assetSymbol]: dir }));
+      const existingTimer = assetFlashTimersRef.current.get(assetSymbol);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+      }
+      const nextTimer = setTimeout(() => {
+        assetFlashTimersRef.current.delete(assetSymbol);
+        setAssetFlashMap((prev) => {
+          if (!(assetSymbol in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[assetSymbol];
+          return copy;
+        });
+      }, 550);
+      assetFlashTimersRef.current.set(assetSymbol, nextTimer);
+    };
+
+    const flushPendingAssetTicks = () => {
+      if (cancelled || !isMountedRef.current || pendingAssetTicksRef.current.size === 0) return;
+      const batch = Array.from(pendingAssetTicksRef.current.values());
+      pendingAssetTicksRef.current.clear();
+      const now = Date.now();
+      lastAssetTickFlushAtRef.current = now;
+
+      const currentAssets = assetsRef.current ?? [];
+      const currentLive = liveAssetPricesRef.current;
+      const regularUpdates: Record<string, number> = {};
+      const extendedSet = new Map<string, ExtendedHoursQuote>();
+      const extendedClear = new Set<string>();
+      const flashes: Array<[string, 'up' | 'down']> = [];
+
+      for (const tick of batch) {
+        if (!Number.isFinite(tick.price) || tick.price <= 0) continue;
+        const normSym = toChartQuerySymbol(tick.symbol);
+        if (!normSym) continue;
+
+        const matchingAssets = currentAssets.filter((a) => symbolsMatch(a.symbol, tick.symbol));
+        const matchedKeys = new Set<string>([tick.symbol.trim().toUpperCase(), normSym.toUpperCase()]);
+        for (const a of matchingAssets) {
+          const key = a.symbol.trim().toUpperCase();
+          if (key) matchedKeys.add(key);
+        }
+
+        if (tick.session === 'pre' || tick.session === 'post') {
+          const baseRegular =
+            regularUpdates[normSym]
+            ?? currentLive[normSym]
+            ?? matchingAssets.find((a) => typeof a.currentPrice === 'number' && a.currentPrice > 0)?.currentPrice
+            ?? tick.price;
+          const extChange = typeof tick.change === 'number' && Number.isFinite(tick.change)
+            ? tick.change
+            : tick.price - baseRegular;
+          const extPct = typeof tick.changePercent === 'number' && Number.isFinite(tick.changePercent)
+            ? tick.changePercent
+            : baseRegular > 0
+              ? (extChange / baseRegular) * 100
+              : 0;
+          const nextExt: ExtendedHoursQuote = {
+            session: tick.session,
+            price: tick.price,
+            change: extChange,
+            changePercent: extPct,
+            timestamp: Math.floor(tick.timestampMs / 1000),
+          };
+          for (const k of matchedKeys) {
+            extendedSet.set(k, nextExt);
+          }
+          continue;
+        }
+
+        const prevPrice =
+          regularUpdates[normSym]
+          ?? currentLive[normSym]
+          ?? matchingAssets.find((a) => typeof a.currentPrice === 'number' && a.currentPrice > 0)?.currentPrice;
+        if (typeof prevPrice === 'number' && prevPrice > 0 && prevPrice !== tick.price) {
+          const dir: 'up' | 'down' = tick.price > prevPrice ? 'up' : 'down';
+          for (const a of matchingAssets) {
+            flashes.push([a.symbol, dir]);
+          }
+        }
+
+        regularUpdates[normSym] = tick.price;
+        liveTickTimestampsRef.current.set(normSym, now);
+        for (const a of matchingAssets) {
+          const assetNorm = toChartQuerySymbol(a.symbol);
+          if (assetNorm) {
+            regularUpdates[assetNorm] = tick.price;
+            liveTickTimestampsRef.current.set(assetNorm, now);
+          }
+        }
+
+        if (tick.session === 'regular') {
+          for (const k of matchedKeys) {
+            extendedClear.add(k);
+          }
+        }
+      }
+
+      if (Object.keys(regularUpdates).length > 0) {
+        setLiveAssetPrices((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [k, v] of Object.entries(regularUpdates)) {
+            if (next[k] !== v) {
+              next[k] = v;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      if (extendedSet.size > 0 || extendedClear.size > 0) {
+        setExtendedQuotes((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const k of extendedClear) {
+            if (k in next && !extendedSet.has(k)) {
+              delete next[k];
+              changed = true;
+            }
+          }
+          for (const [k, incoming] of extendedSet.entries()) {
+            const cur = prev[k];
+            if (
+              !cur
+              || cur.session !== incoming.session
+              || cur.price !== incoming.price
+              || cur.change !== incoming.change
+              || cur.changePercent !== incoming.changePercent
+            ) {
+              next[k] = incoming;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      for (const [assetSym, dir] of flashes) {
+        scheduleAssetFlashClear(assetSym, dir);
+      }
+    };
+
+    const handle = subscribeMultiLiveQuotes(openHoldingSymbols, {
+      onStateChange: (nextState, nextSource) => {
+        if (cancelled || !isMountedRef.current) return;
+        setAssetsLiveState(nextState);
+        setAssetsLiveSource(nextSource);
+      },
+      onTick: (tick) => {
+        if (cancelled || !isMountedRef.current) return;
+        pendingAssetTicksRef.current.set(tick.symbol, tick);
+        const now = Date.now();
+        const elapsed = now - lastAssetTickFlushAtRef.current;
+        if (elapsed >= ASSETS_LIVE_FLUSH_MS && assetTickFlushTimerRef.current === null) {
+          flushPendingAssetTicks();
+          return;
+        }
+        if (assetTickFlushTimerRef.current === null) {
+          assetTickFlushTimerRef.current = setTimeout(() => {
+            assetTickFlushTimerRef.current = null;
+            flushPendingAssetTicks();
+          }, Math.max(0, ASSETS_LIVE_FLUSH_MS - elapsed));
+        }
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      handle.close();
+      clearLiveTimers();
+    };
+  }, [accessToken, activeTab, assetsAutoLive, openHoldingSymbolsKey]);
+
+  useEffect(() => {
+    if (!accessToken || !hasInitialRefreshed || activeTab === 'terminal' || (activeTab === 'assets' && !assetsAutoLive)) {
       return;
     }
 
@@ -825,36 +1169,57 @@ function App() {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [accessToken, hasInitialRefreshed, activeTab, silentRefreshAssetPrices]);
+  }, [accessToken, hasInitialRefreshed, activeTab, assetsAutoLive, silentRefreshAssetPrices]);
 
-  const totalBalance = assets?.reduce((sum, asset) => {
+  const totalBalance = effectiveAssets?.reduce((sum, asset) => {
     const value = (asset.currentPrice || 0) * asset.quantity;
     return sum + (asset.market === 'TW' ? value : value * exchangeRate);
   }, 0) || 0;
 
-  const yesterdayBalance = assets?.reduce((sum, asset) => {
+  const yesterdayBalance = effectiveAssets?.reduce((sum, asset) => {
     const value = asset.cost * asset.quantity;
     return sum + (asset.market === 'TW' ? value : value * exchangeRate);
   }, 0) || 0;
 
+  useEffect(() => {
+    const prev = prevTotalBalanceRef.current;
+    prevTotalBalanceRef.current = totalBalance;
+    if (
+      prev !== null
+      && prev !== totalBalance
+      && activeTab === 'assets'
+      && assetsLiveState === 'live'
+      && Object.keys(liveAssetPrices).length > 0
+    ) {
+      setBalanceFlash(totalBalance > prev ? 'up' : 'down');
+      if (balanceFlashTimerRef.current !== null) {
+        clearTimeout(balanceFlashTimerRef.current);
+      }
+      balanceFlashTimerRef.current = setTimeout(() => {
+        balanceFlashTimerRef.current = null;
+        setBalanceFlash(null);
+      }, 550);
+    }
+  }, [totalBalance, activeTab, assetsLiveState, liveAssetPrices]);
+
   const balanceChange = totalBalance - yesterdayBalance;
   const balanceChangePercent = yesterdayBalance !== 0 ? ((balanceChange / yesterdayBalance) * 100).toFixed(1) : "0.0";
 
-  const marketData = assets ? [
-    { name: 'TW Stocks', value: assets.filter(a => a.market === 'TW').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) },
-    { name: 'US Stocks', value: assets.filter(a => a.market === 'US').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
-    { name: 'Crypto', value: assets.filter(a => a.market === 'Crypto').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
+  const marketData = effectiveAssets ? [
+    { name: 'TW Stocks', value: effectiveAssets.filter(a => a.market === 'TW').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) },
+    { name: 'US Stocks', value: effectiveAssets.filter(a => a.market === 'US').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
+    { name: 'Crypto', value: effectiveAssets.filter(a => a.market === 'Crypto').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
   ].filter(d => d.value > 0) : [];
 
   const exchangeTotals = useMemo(() => {
-    if (!assets) return {};
-    return assets.reduce((acc, asset) => {
+    if (!effectiveAssets) return {};
+    return effectiveAssets.reduce((acc, asset) => {
       const value = (asset.currentPrice || 0) * asset.quantity;
       const valueTwd = asset.market === 'TW' ? value : value * exchangeRate;
       acc[asset.source] = (acc[asset.source] || 0) + valueTwd;
       return acc;
     }, {} as Record<string, number>);
-  }, [assets, exchangeRate]);
+  }, [effectiveAssets, exchangeRate]);
 
   const totalRealizedGainTWD = useMemo(() => {
     if (!sellRecords || sellRecords.length === 0) return null;
@@ -958,6 +1323,36 @@ function App() {
 
   const isImmersiveTerminal = activeTab === 'terminal' && isTerminalDetailOpen;
 
+  const assetsLivePillClass = !assetsAutoLive
+    ? 'paused'
+    : openHoldingSymbols.length === 0
+      ? 'closed'
+      : assetsLiveState === 'live'
+        ? 'live'
+        : assetsLiveState === 'connecting'
+          ? 'connecting'
+          : 'active';
+
+  const assetsLivePillLabel = !assetsAutoLive
+    ? t('terminalLivePaused')
+    : openHoldingSymbols.length === 0
+      ? t('terminalLiveClosed')
+      : assetsLiveState === 'live'
+        ? (assetsLiveSource === 'twse-mis' ? t('terminalLiveMis') : t('terminalLiveStream'))
+        : assetsLiveState === 'connecting'
+          ? t('terminalLiveConnecting')
+          : t('terminalLiveAuto');
+
+  const assetsLivePillTitle = !assetsAutoLive
+    ? t('terminalLiveToggleOff')
+    : openHoldingSymbols.length === 0
+      ? t('terminalLiveClosedHint')
+      : assetsLiveState === 'live'
+        ? t('terminalLiveStreamHint')
+        : assetsLiveState === 'connecting'
+          ? t('terminalLiveConnectingHint')
+          : t('terminalLiveFallbackHint');
+
   return (
     <div className={`app-container${isImmersiveTerminal ? ' terminal-active terminal-immersive' : activeTab === 'terminal' ? ' watchlist-active' : ''}`}>
       {/* Header (hidden in immersive Terminal mode) */}
@@ -1017,7 +1412,7 @@ function App() {
           </div>
 
           <div className="balance-section">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <p className="balance-label">{t('totalBalance')}</p>
               <button
                 onClick={() => setHideValues(!hideValues)}
@@ -1035,8 +1430,21 @@ function App() {
               >
                 {hideValues ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
+              {activeTab === 'assets' && mergedAssets.length > 0 && (
+                <button
+                  type="button"
+                  className={`terminal-live-pill ${assetsLivePillClass}`}
+                  data-testid="assets-live-toggle"
+                  onClick={handleToggleAssetsLive}
+                  title={assetsLivePillTitle}
+                  aria-pressed={assetsAutoLive}
+                >
+                  <span className="terminal-live-dot" aria-hidden="true" />
+                  <span>{assetsLivePillLabel}</span>
+                </button>
+              )}
             </div>
-            <h1 className="balance-amount" data-testid="total-balance">
+            <h1 className={`balance-amount${balanceFlash ? ` balance-flash-${balanceFlash}` : ''}`} data-testid="total-balance">
               {displayValue(totalBalance, '$')}
             </h1>
             <div className="balance-stat">
@@ -1142,7 +1550,7 @@ function App() {
                       </div>
                       <div className="asset-market">
                         <div className="asset-value-group">
-                          <p className="asset-price">
+                          <p className={`asset-price${assetFlashMap[asset.symbol] ? ` flash-${assetFlashMap[asset.symbol]}` : ''}`}>
                             {displayValue(asset.totalValue, '$')}
                             <span className="currency-unit"> {asset.market === 'TW' ? 'TWD' : 'USD'}</span>
                           </p>
@@ -1822,9 +2230,9 @@ function App() {
       )}
 
       {/* Performance Tab */}
-      {activeTab === 'performance' && assets && (
+      {activeTab === 'performance' && (effectiveAssets ?? assets) && (
         <PerformanceView
-          assets={assets}
+          assets={(effectiveAssets ?? assets)!}
           exchangeRate={exchangeRate}
           language={language}
           hideValues={hideValues}

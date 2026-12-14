@@ -6,6 +6,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { exchangeService } from '../services/exchange';
 import { priceService } from '../services/price';
 import { historyService } from '../services/history';
+import { subscribeMultiLiveQuotes } from '../services/liveStream';
 import { db } from '../db/database';
 
 // Mock DB hooks
@@ -592,5 +593,170 @@ describe('App', () => {
             vi.restoreAllMocks();
             vi.useRealTimers();
         }
+    });
+
+    it('streams live quotes in memory on Assets tab without spamming Dexie, isolates pre-market ticks, and toggles pause/resume', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 22:30 Asia/Taipei = 09:30 AM America/New_York (US market regular hours open)
+            vi.setSystemTime(new Date('2026-12-14T22:30:00+08:00'));
+
+            localStorage.setItem('google_access_token', 'fake-token');
+            localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+            localStorage.setItem('app_language', 'zh');
+            const mockAssets = [
+                { id: 1, symbol: 'NVDA', name: 'NVIDIA Corp', market: 'US', quantity: 10, currentPrice: 120, cost: 100, type: 'stock', source: 'manual' },
+            ];
+            vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+                const key = fn.toString();
+                if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+                if (key.includes('history') || key.includes('History')) return [];
+                if (key.includes('exchangeConfigs')) return [];
+                return mockAssets;
+            });
+            vi.spyOn(db.assets, 'count').mockResolvedValue(0);
+            vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
+            const bulkSpy = vi.spyOn(db.assets, 'bulkUpdate').mockResolvedValue(undefined as any);
+            const updateSpy = vi.spyOn(db.assets, 'update').mockResolvedValue(1 as any);
+
+            let streamCallbacks: any = null;
+            const closeSpy = vi.fn();
+            vi.mocked(subscribeMultiLiveQuotes).mockImplementation((_syms, callbacks: any) => {
+                streamCallbacks = callbacks;
+                callbacks.onStateChange('live', 'yahoo-ws');
+                return { close: closeSpy };
+            });
+
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            // Initial regular balance: 10 * 120 * 32.5 = 39,000
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('39,000');
+            const togglePill = screen.getByTestId('assets-live-toggle');
+            expect(togglePill).toHaveTextContent('即時');
+
+            // Push regular live tick -> updates volatile state & UI without writing to Dexie
+            await act(async () => {
+                streamCallbacks.onTick({
+                    symbol: 'NVDA',
+                    price: 130,
+                    timestampMs: Date.now(),
+                    session: 'regular',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(600);
+            });
+
+            // 10 * 130 * 32.5 = 42,250
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('42,250');
+            expect(bulkSpy).not.toHaveBeenCalled();
+            expect(updateSpy).not.toHaveBeenCalled();
+
+            // Push US pre-market tick -> shows pre-market badge, leaves regular totalBalance untouched
+            await act(async () => {
+                streamCallbacks.onTick({
+                    symbol: 'NVDA',
+                    price: 135,
+                    change: 5,
+                    changePercent: 3.85,
+                    timestampMs: Date.now() + 1000,
+                    session: 'pre',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(600);
+            });
+
+            const extQuote = screen.getByTestId('asset-ext-quote-NVDA');
+            expect(extQuote).toHaveTextContent('盤前');
+            expect(extQuote).toHaveTextContent('$135.00');
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('42,250');
+
+            // Toggle pause -> closes stream and shows paused label
+            const callsBeforePause = vi.mocked(subscribeMultiLiveQuotes).mock.calls.length;
+            fireEvent.click(screen.getByTestId('assets-live-toggle'));
+            expect(closeSpy).toHaveBeenCalled();
+            expect(screen.getByTestId('assets-live-toggle')).toHaveTextContent('暫停');
+
+            // Toggle resume -> re-subscribes cleanly
+            fireEvent.click(screen.getByTestId('assets-live-toggle'));
+            expect(vi.mocked(subscribeMultiLiveQuotes).mock.calls.length).toBe(callsBeforePause + 1);
+            expect(screen.getByTestId('assets-live-toggle')).toHaveTextContent('即時');
+        } finally {
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
+
+    it('runs exchange sync, exchange rate fetch, and price fetch concurrently during manual refresh', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        const mockAssets = [
+            { id: 1, symbol: 'NVDA', name: 'NVIDIA Corp', market: 'US', quantity: 2, currentPrice: 120, cost: 100, type: 'stock', source: 'manual' },
+        ];
+        const mockExchanges = [
+            { id: 1, exchangeName: 'pionex', apiKey: 'pk', apiSecret: 'ps' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return mockExchanges;
+            return mockAssets;
+        });
+        vi.spyOn(db.assets, 'count').mockResolvedValue(0);
+        vi.spyOn(db.exchangeConfigs, 'toArray').mockResolvedValue(mockExchanges as any);
+        vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
+        const bulkSpy = vi.spyOn(db.assets, 'bulkUpdate').mockResolvedValue(undefined as any);
+        vi.spyOn(historyService, 'saveDailySnapshot').mockResolvedValue(undefined as any);
+
+        let resolveSync: any;
+        let resolveRate: any;
+        let resolvePrices: any;
+        const syncPromise = new Promise(r => { resolveSync = r; });
+        const ratePromise = new Promise<number>(r => { resolveRate = r; });
+        const pricesPromise = new Promise<any[]>(r => { resolvePrices = r; });
+
+        const syncSpy = vi.spyOn(exchangeService, 'syncBalances').mockReturnValue(syncPromise as any);
+        const rateSpy = vi.spyOn(priceService, 'fetchExchangeRate').mockReturnValue(ratePromise);
+        const pricesSpy = vi.spyOn(priceService, 'fetchPrices').mockReturnValue(pricesPromise);
+
+        render(<App />);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        // Clear initial mount fetchExchangeRate call
+        rateSpy.mockClear();
+
+        const refreshBtn = document.querySelector('[data-hint="更新市價"]') as HTMLButtonElement;
+        expect(refreshBtn).not.toBeNull();
+        fireEvent.click(refreshBtn);
+
+        await act(async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        // All three network operations must be initiated concurrently before any settles
+        expect(syncSpy).toHaveBeenCalledTimes(1);
+        expect(rateSpy).toHaveBeenCalledTimes(1);
+        expect(pricesSpy).toHaveBeenCalledWith(['NVDA']);
+
+        await act(async () => {
+            resolveSync({ success: true, count: 0 });
+            resolveRate(31.8);
+            resolvePrices([{ symbol: 'NVDA', price: 140 }]);
+            await Promise.all([syncPromise, ratePromise, pricesPromise]);
+        });
+
+        expect(bulkSpy).toHaveBeenCalledWith([
+            expect.objectContaining({
+                key: 1,
+                changes: expect.objectContaining({ currentPrice: 140 }),
+            }),
+        ]);
     });
 });

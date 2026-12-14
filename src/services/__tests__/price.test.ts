@@ -10,6 +10,7 @@ import {
 describe('priceService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        priceService._v7QuoteBlockedUntil = 0;
         globalThis.fetch = vi.fn();
         // Simulate web environment (no Tauri)
         delete (window as any).__TAURI_INTERNALS__;
@@ -377,6 +378,46 @@ describe('priceService', () => {
             const results = await priceService.fetchPricesWeb(['AAPL']);
             expect(results).toHaveLength(1);
             expect(results[0].price).toBe(180.5);
+        });
+
+        it('fast-paths past /v7/finance/quote HTTP 401 from worker without trying public proxies and skips v7 on repeat call', async () => {
+            vi.stubEnv('VITE_CORS_PROXY_URL', 'https://proxy.example.com');
+            vi.resetModules();
+            try {
+                const { priceService: freshPriceService } = await import('../price');
+                freshPriceService._v7QuoteBlockedUntil = 0;
+
+                const calledTargets: string[] = [];
+                (globalThis.fetch as any).mockImplementation(async (url: string, options?: any) => {
+                    const targetUrl = options?.body ? JSON.parse(options.body).url : url;
+                    calledTargets.push(targetUrl);
+
+                    expect(url).toBe('https://proxy.example.com');
+                    if (targetUrl.includes('/v7/finance/quote')) {
+                        return { ok: false, status: 401, text: async () => 'Unauthorized' };
+                    }
+                    return {
+                        ok: true,
+                        status: 200,
+                        text: async () => JSON.stringify({
+                            chart: { result: [{ meta: { symbol: 'NVDA', regularMarketPrice: 132.5 } }] },
+                        }),
+                    };
+                });
+
+                const first = await freshPriceService.fetchPricesWeb(['NVDA']);
+                expect(first).toEqual([{ symbol: 'NVDA', price: 132.5 }]);
+                expect(calledTargets.some(u => u.includes('codetabs.com') || u.includes('allorigins.win'))).toBe(false);
+                expect(calledTargets.filter(u => u.includes('/v7/finance/quote'))).toHaveLength(1);
+
+                calledTargets.length = 0;
+                const second = await freshPriceService.fetchPricesWeb(['NVDA']);
+                expect(second).toEqual([{ symbol: 'NVDA', price: 132.5 }]);
+                expect(calledTargets.filter(u => u.includes('/v7/finance/quote'))).toHaveLength(0);
+            } finally {
+                vi.unstubAllEnvs();
+                vi.resetModules();
+            }
         });
     });
 

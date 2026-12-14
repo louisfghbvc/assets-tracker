@@ -550,7 +550,7 @@ describe('TerminalView', () => {
             vi.setSystemTime(new Date('2026-12-14T22:00:00+08:00'));
 
             let streamCallbacks: liveStream.LiveStreamCallbacks | null = null;
-            vi.spyOn(liveStream, 'subscribeLiveQuotes').mockImplementation((_sym, cb) => {
+            const subscribeSpy = vi.spyOn(liveStream, 'subscribeLiveQuotes').mockImplementation((_sym, cb) => {
                 streamCallbacks = cb;
                 cb.onStateChange('live', 'yahoo-ws');
                 return { close: vi.fn() };
@@ -580,7 +580,10 @@ describe('TerminalView', () => {
                 />,
             );
 
-            await waitFor(() => expect(screen.getByTestId('terminal-extended-quote')).toBeInTheDocument());
+            await waitFor(() => {
+                expect(screen.getByTestId('terminal-extended-quote')).toBeInTheDocument();
+                expect(subscribeSpy).toHaveBeenCalledTimes(1);
+            });
 
             // Pre-market tick on 1d daily chart updates extended row only, keeps regular close 127.53 and empty liveTickPrice
             await act(async () => {
@@ -602,7 +605,11 @@ describe('TerminalView', () => {
 
             // Switch to 5m intraday -> subsequent pre-market tick patches liveTickPrice
             fireEvent.click(screen.getByTestId('terminal-tf-5m'));
-            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-timeframe')).toBe('5m'));
+            await waitFor(() => {
+                expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-timeframe')).toBe('5m');
+                expect(screen.getByTestId('terminal-extended-quote')).toBeInTheDocument();
+                expect(subscribeSpy).toHaveBeenCalledTimes(2);
+            });
 
             await act(async () => {
                 streamCallbacks?.onTick({
