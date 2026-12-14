@@ -170,10 +170,17 @@ describe('terminalIndicators', () => {
     });
 
     describe('Settings sanitization & persistence', () => {
-        it('clamps out-of-range inputs and enforces fast < slow relationships', () => {
+        it('defaults structure overlays to off and sanitizes/persists structure parameters', () => {
+            expect(DEFAULT_INDICATOR_SETTINGS.overlays.liq).toBe(false);
+            expect(DEFAULT_INDICATOR_SETTINGS.overlays.srVp).toBe(false);
+            expect(DEFAULT_INDICATOR_SETTINGS.overlays.smv).toBe(false);
+            expect(DEFAULT_INDICATOR_SETTINGS.params.swingLen).toBe(5);
+            expect(DEFAULT_INDICATOR_SETTINGS.params.smvZThreshold).toBe(2.0);
+            expect(DEFAULT_INDICATOR_SETTINGS.params.smvZLen).toBe(50);
+
             const sanitized = sanitizeIndicatorSettings({
                 activeSubPane: 'invalid-pane',
-                overlays: { ma5: false, ma60: true },
+                overlays: { ma5: false, ma60: true, liq: true, srVp: true, smv: 'bad' },
                 params: {
                     maPeriods: [1, 10, 999, 'bad'],
                     bbPeriod: 0,
@@ -183,18 +190,27 @@ describe('terminalIndicators', () => {
                     macdFast: 30,
                     macdSlow: 12,
                     rsiPeriod: -5,
+                    swingLen: 99,
+                    smvZThreshold: 9.5,
+                    smvZLen: 3,
                 },
             });
 
             expect(sanitized.activeSubPane).toBe('vol');
             expect(sanitized.overlays.ma5).toBe(false);
             expect(sanitized.overlays.ma60).toBe(true);
+            expect(sanitized.overlays.liq).toBe(true);
+            expect(sanitized.overlays.srVp).toBe(true);
+            expect(sanitized.overlays.smv).toBe(false);
             expect(sanitized.params.maPeriods).toEqual([2, 10, 250, 60]);
             expect(sanitized.params.bbPeriod).toBe(2);
             expect(sanitized.params.bbStdDev).toBe(5);
             expect(sanitized.params.vmaFast).toBeLessThan(sanitized.params.vmaSlow);
             expect(sanitized.params.macdFast).toBeLessThan(sanitized.params.macdSlow);
             expect(sanitized.params.rsiPeriod).toBe(2);
+            expect(sanitized.params.swingLen).toBe(30);
+            expect(sanitized.params.smvZThreshold).toBe(5);
+            expect(sanitized.params.smvZLen).toBe(10);
 
             saveIndicatorSettings(sanitized);
             expect(loadIndicatorSettings()).toEqual(sanitized);

@@ -26,8 +26,12 @@ vi.mock('../TerminalChart', () => ({
         avgCost?: number | null;
         showCostLine: boolean;
         hideValues: boolean;
-        indicators: { activeSubPane: string; params: { rsiPeriod: number }; overlays: { ma5: boolean } };
-        onToggleOverlay: (k: 'ma5') => void;
+        indicators: {
+            activeSubPane: string;
+            params: { rsiPeriod: number; swingLen: number; smvZThreshold: number; smvZLen: number };
+            overlays: { ma5: boolean; liq: boolean; srVp: boolean; smv: boolean };
+        };
+        onToggleOverlay: (k: 'ma5' | 'liq' | 'srVp' | 'smv') => void;
         onToggleCostLine: () => void;
     }) => (
         <div
@@ -42,9 +46,18 @@ vi.mock('../TerminalChart', () => ({
             data-hide-values={String(hideValues)}
             data-sub-pane={indicators.activeSubPane}
             data-rsi-period={indicators.params.rsiPeriod}
+            data-swing-len={indicators.params.swingLen}
+            data-smv-z={indicators.params.smvZThreshold}
+            data-smv-len={indicators.params.smvZLen}
             data-ma5={String(indicators.overlays.ma5)}
+            data-liq={String(indicators.overlays.liq)}
+            data-sr-vp={String(indicators.overlays.srVp)}
+            data-smv={String(indicators.overlays.smv)}
         >
             <button type="button" data-testid="overlay-toggle-ma5" onClick={() => onToggleOverlay('ma5')} />
+            <button type="button" data-testid="overlay-toggle-liq" onClick={() => onToggleOverlay('liq')} />
+            <button type="button" data-testid="overlay-toggle-srVp" onClick={() => onToggleOverlay('srVp')} />
+            <button type="button" data-testid="overlay-toggle-smv" onClick={() => onToggleOverlay('smv')} />
             <button
                 type="button"
                 data-testid="terminal-cost-line-toggle"
@@ -139,9 +152,12 @@ describe('TerminalView', () => {
 
         fireEvent.click(screen.getByTestId('terminal-sub-macd'));
         fireEvent.click(screen.getByTestId('overlay-toggle-ma5'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-liq'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-srVp'));
+        fireEvent.click(screen.getByTestId('overlay-toggle-smv'));
         fireEvent.click(screen.getByTestId('terminal-cost-line-toggle'));
 
-        // Open settings drawer to adjust scale, palette, and RSI period
+        // Open settings drawer to adjust scale, palette, RSI period, and structure params
         fireEvent.click(screen.getByTestId('terminal-settings-btn'));
         expect(screen.getByTestId('terminal-settings-drawer')).toBeInTheDocument();
 
@@ -150,16 +166,28 @@ describe('TerminalView', () => {
 
         const rsiInput = screen.getByTestId('param-rsi-period') as HTMLInputElement;
         fireEvent.change(rsiInput, { target: { value: '21' } });
+        const swingInput = screen.getByTestId('param-swing-len') as HTMLInputElement;
+        fireEvent.change(swingInput, { target: { value: '8' } });
+        const smvZInput = screen.getByTestId('param-smv-z') as HTMLInputElement;
+        fireEvent.change(smvZInput, { target: { value: '2.5' } });
+        const smvLenInput = screen.getByTestId('param-smv-len') as HTMLInputElement;
+        fireEvent.change(smvLenInput, { target: { value: '60' } });
 
         await waitFor(() => {
             const chart = screen.getByTestId('mock-terminal-chart');
             expect(chart.getAttribute('data-timeframe')).toBe('5m');
             expect(chart.getAttribute('data-sub-pane')).toBe('macd');
             expect(chart.getAttribute('data-ma5')).toBe('false');
+            expect(chart.getAttribute('data-liq')).toBe('true');
+            expect(chart.getAttribute('data-sr-vp')).toBe('true');
+            expect(chart.getAttribute('data-smv')).toBe('true');
             expect(chart.getAttribute('data-show-cost-line')).toBe('false');
             expect(chart.getAttribute('data-scale')).toBe('log');
             expect(chart.getAttribute('data-color')).toBe('intl');
             expect(chart.getAttribute('data-rsi-period')).toBe('21');
+            expect(chart.getAttribute('data-swing-len')).toBe('8');
+            expect(chart.getAttribute('data-smv-z')).toBe('2.5');
+            expect(chart.getAttribute('data-smv-len')).toBe('60');
         });
 
         // Out-of-bounds value shows warning and clamps on blur
@@ -167,6 +195,11 @@ describe('TerminalView', () => {
         expect(rsiInput.getAttribute('aria-invalid')).toBe('true');
         fireEvent.blur(rsiInput);
         expect(loadIndicatorSettings().params.rsiPeriod).toBe(100);
+
+        fireEvent.change(swingInput, { target: { value: '99' } });
+        expect(swingInput.getAttribute('aria-invalid')).toBe('true');
+        fireEvent.blur(swingInput);
+        expect(loadIndicatorSettings().params.swingLen).toBe(30);
 
         unmount();
 
@@ -179,12 +212,24 @@ describe('TerminalView', () => {
         expect(remountedChart.getAttribute('data-scale')).toBe('log');
         expect(remountedChart.getAttribute('data-color')).toBe('intl');
         expect(remountedChart.getAttribute('data-rsi-period')).toBe('100');
+        expect(remountedChart.getAttribute('data-swing-len')).toBe('30');
+        expect(remountedChart.getAttribute('data-smv-z')).toBe('2.5');
+        expect(remountedChart.getAttribute('data-smv-len')).toBe('60');
+        expect(remountedChart.getAttribute('data-liq')).toBe('true');
+        expect(remountedChart.getAttribute('data-sr-vp')).toBe('true');
+        expect(remountedChart.getAttribute('data-smv')).toBe('true');
 
         // Reset defaults inside drawer
         fireEvent.click(screen.getByTestId('terminal-settings-btn'));
         fireEvent.click(screen.getByTestId('terminal-reset-indicators'));
         expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-rsi-period')).toBe('14');
         expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-ma5')).toBe('true');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-liq')).toBe('false');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-sr-vp')).toBe('false');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-smv')).toBe('false');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-swing-len')).toBe('5');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-smv-z')).toBe('2');
+        expect(screen.getByTestId('mock-terminal-chart').getAttribute('data-smv-len')).toBe('50');
     });
 
     it('masks holding cost and disables cost line in Privacy Mode', async () => {
