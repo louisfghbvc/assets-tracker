@@ -263,6 +263,10 @@ export const translations = {
         terminalLiveToggleOn: "Auto-refresh every 30s (click to pause)",
         terminalLiveToggleOff: "Auto-refresh paused (click to resume)",
         terminalLiveClosedHint: "Market closed — auto-refresh paused",
+        preMarket: "Pre",
+        afterHours: "Post",
+        terminalPreMarket: "Pre-Mkt",
+        terminalAfterHours: "After-Hrs",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -526,5 +530,9 @@ export const translations = {
         terminalLiveToggleOn: "每 30 秒自動更新（點擊暫停）",
         terminalLiveToggleOff: "已暫停自動更新（點擊開啟）",
         terminalLiveClosedHint: "目前休市中，暫停自動輪詢",
+        preMarket: "盤前",
+        afterHours: "盤後",
+        terminalPreMarket: "盤前",
+        terminalAfterHours: "盤後",
     }
 };

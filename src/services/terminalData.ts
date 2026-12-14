@@ -1,7 +1,8 @@
 // Derived from ricky5932TW/market-terminal (MIT License):
 // symbol normalization, timeframe/range mapping, and candle sanitization.
 import { COLOR_SCHEME_STORAGE_KEY, type MarketColorScheme } from '../components/AnnualHeatmap';
-import { priceService, type CandleData } from './price';
+import { priceService, type CandleData, type ExtendedHoursQuote } from './price';
+export type { ExtendedHoursQuote } from './price';
 import { fetchViaProxy } from './proxy';
 import { searchService } from './search';
 
@@ -359,7 +360,12 @@ export function updateCachedTerminalPrice(
     }
 }
 
-export async function fetchLatestTerminalQuote(resolvedSymbol: string): Promise<number | null> {
+export interface TerminalLiveQuote {
+    price: number;
+    extendedHours?: ExtendedHoursQuote;
+}
+
+export async function fetchLatestTerminalQuoteDetails(resolvedSymbol: string): Promise<TerminalLiveQuote | null> {
     const trimmed = (resolvedSymbol || '').trim();
     if (!trimmed) return null;
     try {
@@ -370,12 +376,20 @@ export async function fetchLatestTerminalQuote(resolvedSymbol: string): Promise<
             (item) => item && (item.symbol.trim().toUpperCase() === targetUpper || symbolsMatch(item.symbol, trimmed)),
         );
         if (matched && Number.isFinite(matched.price) && matched.price > 0) {
-            return matched.price;
+            return {
+                price: matched.price,
+                ...(matched.extendedHours ? { extendedHours: matched.extendedHours } : {}),
+            };
         }
         return null;
     } catch {
         return null;
     }
+}
+
+export async function fetchLatestTerminalQuote(resolvedSymbol: string): Promise<number | null> {
+    const details = await fetchLatestTerminalQuoteDetails(resolvedSymbol);
+    return details?.price ?? null;
 }
 
 export async function fetchTerminalCandles(

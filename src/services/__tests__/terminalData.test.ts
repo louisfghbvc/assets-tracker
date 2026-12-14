@@ -4,6 +4,7 @@ import {
     DEFAULT_TERMINAL_PREFS,
     DEFAULT_WATCHLIST,
     fetchLatestTerminalQuote,
+    fetchLatestTerminalQuoteDetails,
     fetchTerminalCandles,
     fetchTerminalDividends,
     getFetchRangeForTimeframe,
@@ -257,6 +258,17 @@ describe('terminalData', () => {
                 { time: Math.floor(Date.UTC(2026, 11, 10) / 1000), open: 100, high: 105, low: 98, close: 102, volume: 1000 },
             ]);
             await fetchTerminalCandles('2330.TW', '1d');
+
+            vi.spyOn(priceService, 'fetchPrices').mockResolvedValueOnce([{
+                symbol: '2330.TW',
+                price: 112,
+                extendedHours: { session: 'pre', price: 113.5, change: 1.5, changePercent: 1.34 },
+            }]);
+            const details = await fetchLatestTerminalQuoteDetails('2330.TW');
+            expect(details).toEqual({
+                price: 112,
+                extendedHours: { session: 'pre', price: 113.5, change: 1.5, changePercent: 1.34 },
+            });
 
             vi.spyOn(priceService, 'fetchPrices').mockResolvedValueOnce([{ symbol: '2330.TW', price: 112 }]);
             const quote = await fetchLatestTerminalQuote('2330.TW');

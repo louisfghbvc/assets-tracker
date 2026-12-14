@@ -481,4 +481,62 @@ describe('App', () => {
             vi.useRealTimers();
         }
     });
+
+    it('displays US extended-hours badge on Assets list without distorting regular totalBalance', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 22:00 Asia/Taipei = 09:00 AM America/New_York (US pre-market active)
+            vi.setSystemTime(new Date('2026-12-14T22:00:00+08:00'));
+
+            localStorage.setItem('google_access_token', 'fake-token');
+            localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+            localStorage.setItem('app_language', 'zh');
+            const mockAssets = [
+                { id: 1, symbol: 'NVDA', name: 'NVIDIA Corp', market: 'US', quantity: 10, currentPrice: 127.53, cost: 120, type: 'stock', source: 'manual' },
+            ];
+            vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+                const key = fn.toString();
+                if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+                if (key.includes('history') || key.includes('History')) return [];
+                if (key.includes('exchangeConfigs')) return [];
+                return mockAssets;
+            });
+            vi.spyOn(db.assets, 'count').mockResolvedValue(0);
+            vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
+            vi.spyOn(priceService, 'fetchPrices').mockResolvedValue([
+                {
+                    symbol: 'NVDA',
+                    price: 127.53,
+                    extendedHours: {
+                        session: 'pre',
+                        price: 127.38,
+                        change: -0.15,
+                        changePercent: -0.12,
+                    },
+                },
+            ]);
+
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            // 10 * 127.53 * 32.5 = 41,447.25
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('41,447.25');
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+
+            const extQuote = screen.getByTestId('asset-ext-quote-NVDA');
+            expect(extQuote).toHaveTextContent('盤前');
+            expect(extQuote).toHaveTextContent('$127.38');
+            expect(extQuote).toHaveTextContent('(-0.12%)');
+            // Total balance must stay tied to regular price, not pre-market price
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('41,447.25');
+        } finally {
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
 });

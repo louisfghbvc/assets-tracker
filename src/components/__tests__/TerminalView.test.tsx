@@ -294,8 +294,8 @@ describe('TerminalView', () => {
                 fromCache: false,
             });
             const quoteSpy = vi
-                .spyOn(terminalData, 'fetchLatestTerminalQuote')
-                .mockResolvedValueOnce(560)
+                .spyOn(terminalData, 'fetchLatestTerminalQuoteDetails')
+                .mockResolvedValueOnce({ price: 560 })
                 .mockResolvedValueOnce(null);
             const onLivePriceUpdate = vi.fn();
 
@@ -324,7 +324,7 @@ describe('TerminalView', () => {
             expect(quoteSpy).toHaveBeenCalledTimes(1);
             expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('560.00');
             expect(screen.queryByRole('status')).toBeNull();
-            expect(onLivePriceUpdate).toHaveBeenCalledWith('2330.TW', 560);
+            expect(onLivePriceUpdate).toHaveBeenCalledWith('2330.TW', 560, null);
 
             // Advance another 30s when quote returns null -> keeps 560 untouched without alert
             await act(async () => {
@@ -361,7 +361,7 @@ describe('TerminalView', () => {
                 fetchedAt: Date.now(),
                 fromCache: false,
             });
-            const quoteSpy = vi.spyOn(terminalData, 'fetchLatestTerminalQuote').mockResolvedValue(555);
+            const quoteSpy = vi.spyOn(terminalData, 'fetchLatestTerminalQuoteDetails').mockResolvedValue({ price: 555 });
 
             render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
             await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
@@ -372,6 +372,62 @@ describe('TerminalView', () => {
                 await vi.advanceTimersByTimeAsync(30_000);
             });
             expect(quoteSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('displays US pre-market quote row below regular price and updates via 30s silent tick', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Monday 22:00 Asia/Taipei = 09:00 AM America/New_York (US pre-market active)
+            vi.setSystemTime(new Date('2026-12-14T22:00:00+08:00'));
+
+            const nvdaDailyBars: terminalData.TerminalCandle[] = [
+                { time: '2026-12-10', chartTime: '2026-12-10', timestamp: 1796860800, open: 124, high: 126, low: 123, close: 125.57, volume: 1000 },
+                { time: '2026-12-11', chartTime: '2026-12-11', timestamp: 1796947200, open: 125.8, high: 128, low: 125.5, close: 127.53, volume: 1500 },
+            ];
+            vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+                resolvedSymbol: 'NVDA',
+                bars: nvdaDailyBars,
+                fetchedAt: Date.now(),
+                fromCache: false,
+            });
+            const quoteSpy = vi
+                .spyOn(terminalData, 'fetchLatestTerminalQuoteDetails')
+                .mockResolvedValueOnce({
+                    price: 127.53,
+                    extendedHours: { session: 'pre', price: 127.38, change: -0.15, changePercent: -0.12 },
+                })
+                .mockResolvedValueOnce({
+                    price: 127.53,
+                    extendedHours: { session: 'pre', price: 127.95, change: 0.42, changePercent: 0.33 },
+                });
+
+            render(
+                <TerminalView
+                    holdings={HOLDINGS}
+                    initialSymbol="NVDA"
+                    language="zh"
+                    hideValues={false}
+                />,
+            );
+
+            await waitFor(() => expect(screen.getByTestId('terminal-extended-quote')).toBeInTheDocument());
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('127.53');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('盤前');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('127.38');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('-0.15 (-0.12%)');
+
+            // 30s tick refreshes extended quote while keeping daily regular price intact
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+
+            expect(quoteSpy).toHaveBeenCalledTimes(2);
+            expect(screen.getByTestId('terminal-quote-price')).toHaveTextContent('127.53');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('127.95');
+            expect(screen.getByTestId('terminal-extended-quote')).toHaveTextContent('+0.42 (+0.33%)');
         } finally {
             vi.useRealTimers();
         }

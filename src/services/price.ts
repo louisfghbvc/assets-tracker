@@ -1,8 +1,164 @@
 import { fetchViaProxy } from './proxy';
 
+export interface ExtendedHoursQuote {
+    session: 'pre' | 'post';
+    price: number;
+    change: number;
+    changePercent: number;
+    timestamp?: number;
+}
+
 export interface PriceResult {
     symbol: string;
     price: number;
+    extendedHours?: ExtendedHoursQuote;
+}
+
+const INTRADAY_PREPOST_INTERVALS = new Set(['1m', '5m', '15m', '30m', '60m']);
+
+export function shouldIncludePrePost(yahooSymbol: string, interval: string): boolean {
+    if (!INTRADAY_PREPOST_INTERVALS.has(interval)) return false;
+    const upper = yahooSymbol.trim().toUpperCase();
+    if (
+        !upper
+        || upper.endsWith('.TW')
+        || upper.endsWith('.TWO')
+        || upper.endsWith('-USD')
+        || upper.endsWith('-USDT')
+        || upper.startsWith('^')
+    ) {
+        return false;
+    }
+    return true;
+}
+
+export function extractExtendedHoursFromQuote(quote: any, regularPrice: number): ExtendedHoursQuote | undefined {
+    if (!quote || !Number.isFinite(regularPrice) || regularPrice <= 0) return undefined;
+    const state = typeof quote.marketState === 'string' ? quote.marketState.toUpperCase() : '';
+
+    if ((state === 'PRE' || state === 'PREPRE') && typeof quote.preMarketPrice === 'number' && Number.isFinite(quote.preMarketPrice) && quote.preMarketPrice > 0) {
+        const extPrice = quote.preMarketPrice;
+        const change = typeof quote.preMarketChange === 'number' && Number.isFinite(quote.preMarketChange)
+            ? quote.preMarketChange
+            : extPrice - regularPrice;
+        const changePercent = typeof quote.preMarketChangePercent === 'number' && Number.isFinite(quote.preMarketChangePercent)
+            ? quote.preMarketChangePercent
+            : (change / regularPrice) * 100;
+        const timestamp = typeof quote.preMarketTime === 'number' && Number.isFinite(quote.preMarketTime)
+            ? quote.preMarketTime
+            : undefined;
+        return {
+            session: 'pre',
+            price: extPrice,
+            change,
+            changePercent,
+            ...(timestamp !== undefined ? { timestamp } : {}),
+        };
+    }
+
+    if ((state === 'POST' || state === 'POSTPOST') && typeof quote.postMarketPrice === 'number' && Number.isFinite(quote.postMarketPrice) && quote.postMarketPrice > 0) {
+        const extPrice = quote.postMarketPrice;
+        const change = typeof quote.postMarketChange === 'number' && Number.isFinite(quote.postMarketChange)
+            ? quote.postMarketChange
+            : extPrice - regularPrice;
+        const changePercent = typeof quote.postMarketChangePercent === 'number' && Number.isFinite(quote.postMarketChangePercent)
+            ? quote.postMarketChangePercent
+            : (change / regularPrice) * 100;
+        const timestamp = typeof quote.postMarketTime === 'number' && Number.isFinite(quote.postMarketTime)
+            ? quote.postMarketTime
+            : undefined;
+        return {
+            session: 'post',
+            price: extPrice,
+            change,
+            changePercent,
+            ...(timestamp !== undefined ? { timestamp } : {}),
+        };
+    }
+
+    return undefined;
+}
+
+export function extractExtendedHoursFromChart(
+    chartItem: any,
+    regularPrice: number,
+    nowSec?: number,
+): ExtendedHoursQuote | undefined {
+    const meta = chartItem?.meta;
+    if (!meta || meta.hasPrePostMarketData !== true || !Number.isFinite(regularPrice) || regularPrice <= 0) {
+        return undefined;
+    }
+
+    const periods = meta.currentTradingPeriod;
+    const now = typeof nowSec === 'number' && Number.isFinite(nowSec)
+        ? nowSec
+        : Math.floor(Date.now() / 1000);
+
+    if (periods?.regular && now >= periods.regular.start && now < periods.regular.end) {
+        return undefined;
+    }
+
+    let session: 'pre' | 'post' | null = null;
+    if (periods?.pre && now >= periods.pre.start && now < periods.pre.end) {
+        session = 'pre';
+    } else if (periods?.post && now >= periods.post.start) {
+        session = 'post';
+    }
+    if (!session) return undefined;
+
+    let extPrice: number | null = null;
+    let barTs: number | undefined;
+    const ts = chartItem?.timestamp;
+    const closes = chartItem?.indicators?.quote?.[0]?.close;
+    if (Array.isArray(ts) && Array.isArray(closes)) {
+        const minTs = session === 'pre' ? periods.pre.start : periods.post.start;
+        const maxTs = session === 'pre' ? periods.pre.end : Infinity;
+        for (let i = Math.min(ts.length, closes.length) - 1; i >= 0; i--) {
+            const t = ts[i];
+            const c = closes[i];
+            if (
+                typeof t === 'number'
+                && t >= minTs
+                && t < maxTs
+                && typeof c === 'number'
+                && Number.isFinite(c)
+                && c > 0
+            ) {
+                extPrice = c;
+                barTs = t;
+                break;
+            }
+        }
+    }
+
+    if (extPrice === null) {
+        const fullday = meta.fulldayPrice;
+        if (typeof fullday === 'number' && Number.isFinite(fullday) && fullday > 0) {
+            if (
+                session === 'post'
+                && typeof periods?.post?.end === 'number'
+                && now >= periods.post.end
+                && Math.abs(fullday - regularPrice) <= 1e-6
+            ) {
+                return undefined;
+            }
+            extPrice = fullday;
+        }
+    }
+
+    if (extPrice === null || !Number.isFinite(extPrice) || extPrice <= 0) {
+        return undefined;
+    }
+
+    const change = extPrice - regularPrice;
+    const changePercent = (change / regularPrice) * 100;
+    return {
+        session,
+        price: extPrice,
+        change,
+        changePercent,
+        ...(barTs !== undefined ? { timestamp: barTs } : {}),
+    };
 }
 
 export interface CandleData {
@@ -152,6 +308,7 @@ export const priceService = {
         };
 
         const resultsMap = new Map<string, number>();
+        const extendedMap = new Map<string, ExtendedHoursQuote>();
         const twItems: { original: string; sanitized: string; code: string }[] = [];
         const usCryptoItems: { original: string; sanitized: string; yahoo: string }[] = [];
 
@@ -263,9 +420,11 @@ export const priceService = {
                             const price = [quote.regularMarketPrice, quote.postMarketPrice, quote.preMarketPrice, quote.previousClose]
                                 .find(p => typeof p === 'number' && !isNaN(p) && p > 0);
                             if (typeof price === 'number' && price > 0) {
+                                const ext = extractExtendedHoursFromQuote(quote, price);
                                 for (const b of batch) {
                                     if (b.yahoo.toUpperCase() === sym) {
                                         resultsMap.set(b.original, price);
+                                        if (ext) extendedMap.set(b.original, ext);
                                     }
                                 }
                             }
@@ -290,11 +449,14 @@ export const priceService = {
                                 }
                             }
                             if (typeof chartPrice === 'number' && chartPrice > 0) {
+                                const ext = extractExtendedHoursFromChart(chartItem, chartPrice);
                                 for (const b of batch) {
                                     if (chartSym && b.yahoo.toUpperCase() === chartSym) {
                                         resultsMap.set(b.original, chartPrice);
+                                        if (ext) extendedMap.set(b.original, ext);
                                     } else if (!chartSym && batch.length === 1) {
                                         resultsMap.set(b.original, chartPrice);
+                                        if (ext) extendedMap.set(b.original, ext);
                                     }
                                 }
                             }
@@ -307,16 +469,17 @@ export const priceService = {
             const missing = usCryptoItems.filter(item => !resultsMap.has(item.original));
             if (missing.length > 0) {
                 await Promise.all(missing.map(async item => {
-                    const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${item.yahoo}?interval=1d&range=1d&_=${timestamp}`;
+                    const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${item.yahoo}?interval=1d&range=1d&includePrePost=true&_=${timestamp}`;
                     const json = await fetchJsonFromUrl(chartUrl);
-                    const meta = json?.chart?.result?.[0]?.meta;
+                    const chartItem = json?.chart?.result?.[0];
+                    const meta = chartItem?.meta;
                     let price = (typeof meta?.regularMarketPrice === 'number' && meta.regularMarketPrice > 0)
                         ? meta.regularMarketPrice
                         : ((typeof meta?.chartPreviousClose === 'number' && meta.chartPreviousClose > 0)
                             ? meta.chartPreviousClose
                             : undefined);
                     if (typeof price !== 'number' || price <= 0) {
-                        const closes = json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close;
+                        const closes = chartItem?.indicators?.quote?.[0]?.close;
                         if (Array.isArray(closes)) {
                             const lastClose = [...closes].reverse().find((c: any) => typeof c === 'number' && c > 0);
                             if (typeof lastClose === 'number') price = lastClose;
@@ -324,6 +487,8 @@ export const priceService = {
                     }
                     if (typeof price === 'number' && price > 0) {
                         resultsMap.set(item.original, price);
+                        const ext = extractExtendedHoursFromChart(chartItem, price);
+                        if (ext) extendedMap.set(item.original, ext);
                     }
                 }));
             }
@@ -337,7 +502,12 @@ export const priceService = {
         for (const sym of symbols) {
             const price = resultsMap.get(sym);
             if (price !== undefined) {
-                results.push({ symbol: sym, price });
+                const ext = extendedMap.get(sym);
+                results.push({
+                    symbol: sym,
+                    price,
+                    ...(ext ? { extendedHours: ext } : {}),
+                });
             }
         }
 
@@ -361,7 +531,8 @@ export const priceService = {
     async fetchHistoryWeb(symbol: string, range: string, interval: string): Promise<CandleData[]> {
         const sanitized = symbol.trim().split(/\s+/)[0];
         const yahooSymbol = sanitized === 'BTC' ? 'BTC-USD' : sanitized === 'ETH' ? 'ETH-USD' : sanitized === 'SOL' ? 'SOL-USD' : sanitized;
-        const targetUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${yahooSymbol}?interval=${interval}&range=${range}`;
+        const prePostParam = shouldIncludePrePost(yahooSymbol, interval) ? '&includePrePost=true' : '';
+        const targetUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${yahooSymbol}?interval=${interval}&range=${range}${prePostParam}`;
 
         const fetchWithTimeout = async (url: string, timeoutMs = 10000): Promise<Response> => {
             const controller = new AbortController();

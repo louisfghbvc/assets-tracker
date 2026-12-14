@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FC, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Eye, EyeOff, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { Eye, EyeOff, Moon, RefreshCw, Search, SlidersHorizontal, Star, Sun, X } from 'lucide-react';
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
     QUICK_INDEX_CATALOG,
-    fetchLatestTerminalQuote,
+    fetchLatestTerminalQuoteDetails,
     fetchTerminalCandles,
     inferTerminalMarket,
     isIntradayTimeframe,
@@ -22,6 +22,7 @@ import {
     symbolsMatch,
     toChartQuerySymbol,
     updateCachedTerminalPrice,
+    type ExtendedHoursQuote,
     type PriceScaleType,
     type TerminalCandle,
     type TerminalDividendEvent,
@@ -62,7 +63,7 @@ export interface TerminalViewProps {
     onInitialSymbolConsumed?: () => void;
     onClose?: () => void;
     onTogglePrivacy?: () => void;
-    onLivePriceUpdate?: (symbol: string, price: number) => void;
+    onLivePriceUpdate?: (symbol: string, price: number, extendedHours?: ExtendedHoursQuote | null) => void;
 }
 
 const TIMEFRAMES: TerminalTimeframe[] = ['5m', '15m', '30m', '60m', '1d', '1wk', '1mo'];
@@ -78,10 +79,12 @@ function formatQuotePrice(price: number): string {
     });
 }
 
-function formatQuoteDiff(diff: number): string {
-    const abs = Math.abs(diff);
-    const digits = abs >= 1000 ? 1 : abs >= 10 ? 2 : abs >= 1 ? 3 : 4;
-    return abs.toLocaleString(undefined, {
+function formatQuoteDiff(diff: number, referencePrice?: number): string {
+    const scale = typeof referencePrice === 'number' && Number.isFinite(referencePrice) && referencePrice > 0
+        ? Math.abs(referencePrice)
+        : Math.abs(diff);
+    const digits = scale >= 1000 ? 1 : scale >= 10 ? 2 : scale >= 1 ? 3 : 4;
+    return Math.abs(diff).toLocaleString(undefined, {
         minimumFractionDigits: digits,
         maximumFractionDigits: digits,
     });
@@ -129,6 +132,8 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [marketSession, setMarketSession] = useState<MarketSessionState>(() =>
         getMarketSessionState(inferTerminalMarket(activeSymbol), activeSymbol),
     );
+    const [extendedHours, setExtendedHours] = useState<ExtendedHoursQuote | null>(null);
+    const [regularPriceOverride, setRegularPriceOverride] = useState<number | null>(null);
     const barsRef = useRef<TerminalCandle[]>(bars);
     barsRef.current = bars;
     const resolvedSymbolRef = useRef<string>(resolvedSymbol);
@@ -209,6 +214,8 @@ export const TerminalView: FC<TerminalViewProps> = ({
 
         setLoading(true);
         setError(null);
+        setExtendedHours(null);
+        setRegularPriceOverride(null);
 
         fetchTerminalCandles(activeSymbol, prefs.timeframe, { forceRefresh })
             .then((res) => {
@@ -222,6 +229,22 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     onLivePriceUpdateRef.current?.(res.resolvedSymbol, res.bars[res.bars.length - 1].close);
                 }
                 setLoading(false);
+                if (inferTerminalMarket(res.resolvedSymbol) === 'US') {
+                    void fetchLatestTerminalQuoteDetails(res.resolvedSymbol)
+                        .then((quote) => {
+                            if (cancelled || !quote || quote.price <= 0) return;
+                            setRegularPriceOverride(quote.price);
+                            setExtendedHours(quote.extendedHours ?? null);
+                            onLivePriceUpdateRef.current?.(
+                                res.resolvedSymbol,
+                                quote.price,
+                                quote.extendedHours ?? null,
+                            );
+                        })
+                        .catch(() => {
+                            // Non-blocking best-effort extended hours quote
+                        });
+                }
             })
             .catch((err: unknown) => {
                 if (cancelled) return;
@@ -283,13 +306,18 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     }
                 }
 
-                const livePrice = await fetchLatestTerminalQuote(sym);
+                const quoteDetails = await fetchLatestTerminalQuoteDetails(sym);
                 if (cancelled) return;
-                if (livePrice !== null && livePrice > 0) {
-                    setBars((prev) => patchBarsWithLivePrice(prev.length > 0 ? prev : nextBars, livePrice));
-                    updateCachedTerminalPrice(sym, prefs.timeframe, livePrice);
+                if (quoteDetails && quoteDetails.price > 0) {
+                    setRegularPriceOverride(quoteDetails.price);
+                    setExtendedHours(quoteDetails.extendedHours ?? null);
+                    const barPatchPrice = isIntradayTimeframe(prefs.timeframe)
+                        ? (quoteDetails.extendedHours?.price ?? quoteDetails.price)
+                        : quoteDetails.price;
+                    setBars((prev) => patchBarsWithLivePrice(prev.length > 0 ? prev : nextBars, barPatchPrice));
+                    updateCachedTerminalPrice(sym, prefs.timeframe, barPatchPrice);
                     lastUpdatedAtRef.current = Date.now();
-                    onLivePriceUpdateRef.current?.(sym, livePrice);
+                    onLivePriceUpdateRef.current?.(sym, quoteDetails.price, quoteDetails.extendedHours ?? null);
                 }
             } catch {
                 // Keep existing chart & quote untouched on transient network error
@@ -607,7 +635,11 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         className={`terminal-quote-price ${quoteDirClass}`}
                         data-testid="terminal-quote-price"
                     >
-                        {latestBar ? formatQuotePrice(latestBar.close) : '—'}
+                        {isIntradayTimeframe(prefs.timeframe) && extendedHours && regularPriceOverride !== null
+                            ? formatQuotePrice(regularPriceOverride)
+                            : latestBar
+                                ? formatQuotePrice(latestBar.close)
+                                : '—'}
                     </span>
                     {matchedHolding && (
                         <span className="terminal-holding-cost" data-testid="terminal-holding-cost">
@@ -623,6 +655,25 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     </span>
                 )}
             </div>
+
+            {extendedHours && (
+                <div className="terminal-ext-row" data-testid="terminal-extended-quote">
+                    <span className={`terminal-ext-badge ${extendedHours.session}`}>
+                        {extendedHours.session === 'pre' ? <Sun size={12} /> : <Moon size={12} />}
+                        <span>{extendedHours.session === 'pre' ? t.terminalPreMarket : t.terminalAfterHours}</span>
+                    </span>
+                    <span className="terminal-ext-price">{formatQuotePrice(extendedHours.price)}</span>
+                    <span
+                        className={`terminal-ext-delta ${
+                            extendedHours.change > 0 ? 'up' : extendedHours.change < 0 ? 'down' : 'neutral'
+                        }`}
+                    >
+                        {extendedHours.change > 0 ? '+' : extendedHours.change < 0 ? '-' : ''}
+                        {formatQuoteDiff(extendedHours.change, extendedHours.price)} ({extendedHours.changePercent >= 0 ? '+' : ''}
+                        {extendedHours.changePercent.toFixed(2)}%)
+                    </span>
+                </div>
+            )}
 
             {/* Compact Holdings / Watchlist Strip */}
             <div className="terminal-ticker-bar">

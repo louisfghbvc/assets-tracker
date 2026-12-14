@@ -3262,14 +3262,90 @@ input:focus {
   background: currentColor;
 }
 
-.terminal-live-pill.active .terminal-live-dot {
-  background: #10b981;
-  animation: terminalLivePulse 2.2s ease-in-out infinite;
-}
+  .terminal-live-pill.active .terminal-live-dot {
+    background: #10b981;
+    animation: terminalLivePulse 2.2s ease-in-out infinite;
+  }
 
 @keyframes terminalLivePulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
+}
+
+.terminal-ext-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.terminal-ext-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.terminal-ext-badge.pre {
+  color: #f59e0b;
+}
+
+.terminal-ext-badge.post {
+  color: #818cf8;
+}
+
+.terminal-ext-price {
+  color: #e2e8f0;
+}
+
+.terminal-ext-delta.neutral {
+  color: var(--text-muted);
+}
+
+.color-scheme-tw .terminal-ext-delta.up,
+.color-scheme-intl .terminal-ext-delta.down {
+  color: #f87171;
+}
+
+.color-scheme-tw .terminal-ext-delta.down,
+.color-scheme-intl .terminal-ext-delta.up {
+  color: #34d399;
+}
+
+.asset-ext-quote {
+  margin: 2px 0 0;
+  font-size: 0.67rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ext-session-icon.pre {
+  color: #f59e0b;
+}
+
+.ext-session-icon.post {
+  color: #818cf8;
+}
+
+.asset-ext-quote .ext-price {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.asset-ext-quote .ext-delta.positive {
+  color: #34d399;
+}
+
+.asset-ext-quote .ext-delta.negative {
+  color: #f87171;
 }
 
 .terminal-top-actions {

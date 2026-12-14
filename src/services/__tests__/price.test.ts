@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { priceService, parseTwsePrice } from '../price';
+import {
+    extractExtendedHoursFromChart,
+    extractExtendedHoursFromQuote,
+    parseTwsePrice,
+    priceService,
+    shouldIncludePrePost,
+} from '../price';
 
 describe('priceService', () => {
     beforeEach(() => {
@@ -576,6 +582,138 @@ describe('priceService', () => {
 
             const results = await priceService.fetchHistory('AAPL', '1d');
             expect(results.length).toBeGreaterThanOrEqual(0);
+        });
+    });
+
+    describe('US pre/after-hours quote extraction and includePrePost', () => {
+        it('appends includePrePost=true only on US intraday interval history queries', async () => {
+            expect(shouldIncludePrePost('NVDA', '5m')).toBe(true);
+            expect(shouldIncludePrePost('AAPL', '60m')).toBe(true);
+            expect(shouldIncludePrePost('NVDA', '1d')).toBe(false);
+            expect(shouldIncludePrePost('2330.TW', '5m')).toBe(false);
+            expect(shouldIncludePrePost('6488.TWO', '15m')).toBe(false);
+            expect(shouldIncludePrePost('BTC-USD', '5m')).toBe(false);
+            expect(shouldIncludePrePost('^GSPC', '5m')).toBe(false);
+
+            delete (window as any).__TAURI_INTERNALS__;
+            const urls: string[] = [];
+            (globalThis.fetch as any).mockImplementation(async (url: string, options?: any) => {
+                const rawUrl = options?.body ? JSON.parse(options.body).url : url;
+                urls.push(decodeURIComponent(rawUrl));
+                return {
+                    ok: true,
+                    json: async () => ({
+                        chart: {
+                            result: [{
+                                timestamp: [1797257100],
+                                indicators: { quote: [{ open: [127], high: [128], low: [126.8], close: [127.4], volume: [1000] }] },
+                            }],
+                        },
+                    }),
+                };
+            });
+
+            await priceService.fetchHistoryWeb('NVDA', '1mo', '5m');
+            await priceService.fetchHistoryWeb('2330.TW', '1mo', '5m');
+            expect(urls.some((u) => u.includes('/chart/NVDA?') && u.includes('includePrePost=true'))).toBe(true);
+            expect(urls.some((u) => u.includes('/chart/2330.TW?') && !u.includes('includePrePost=true'))).toBe(true);
+        });
+
+        it('extracts pre/post quotes from Yahoo quote payloads cleanly', () => {
+            expect(extractExtendedHoursFromQuote({
+                marketState: 'PRE',
+                preMarketPrice: 127.38,
+                preMarketChange: -0.15,
+                preMarketChangePercent: -0.1176,
+                preMarketTime: 1797257000,
+            }, 127.53)).toEqual({
+                session: 'pre',
+                price: 127.38,
+                change: -0.15,
+                changePercent: -0.1176,
+                timestamp: 1797257000,
+            });
+
+            expect(extractExtendedHoursFromQuote({
+                marketState: 'POSTPOST',
+                postMarketPrice: 355.39,
+            }, 349.17)).toMatchObject({
+                session: 'post',
+                price: 355.39,
+            });
+
+            expect(extractExtendedHoursFromQuote({ marketState: 'REGULAR', preMarketPrice: 127.38 }, 127.53)).toBeUndefined();
+        });
+
+        it('extracts pre/post quotes from Yahoo chart metadata & bars and attaches them in fetchPricesWeb fallback', async () => {
+            const periods = {
+                pre: { start: 1000, end: 2000 },
+                regular: { start: 2000, end: 3000 },
+                post: { start: 3000, end: 4000 },
+            };
+
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 127.38, currentTradingPeriod: periods },
+                timestamp: [],
+            }, 127.53, 1500)).toMatchObject({
+                session: 'pre',
+                price: 127.38,
+            });
+
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 128.0, currentTradingPeriod: periods },
+                timestamp: [2500],
+                indicators: { quote: [{ close: [128.0] }] },
+            }, 127.53, 2500)).toBeUndefined();
+
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: false, fulldayPrice: 2050, currentTradingPeriod: periods },
+            }, 2050, 1500)).toBeUndefined();
+
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 350.0, currentTradingPeriod: periods },
+                timestamp: [3100, 3200],
+                indicators: { quote: [{ close: [352.0, 355.39] }] },
+            }, 349.17, 3500)).toMatchObject({
+                session: 'post',
+                price: 355.39,
+                timestamp: 3200,
+            });
+
+            const nowSec = Math.floor(Date.now() / 1000);
+            (globalThis.fetch as any).mockImplementation(async (url: string, options?: any) => {
+                const targetUrl = options?.body ? JSON.parse(options.body).url : url;
+                if (targetUrl.includes('/v7/finance/quote')) {
+                    return { ok: true, text: async () => JSON.stringify({ finance: { error: { code: 'Unauthorized' } } }) };
+                }
+                return {
+                    ok: true,
+                    text: async () => JSON.stringify({
+                        chart: {
+                            result: [{
+                                meta: {
+                                    symbol: 'NVDA',
+                                    regularMarketPrice: 127.53,
+                                    fulldayPrice: 127.38,
+                                    hasPrePostMarketData: true,
+                                    currentTradingPeriod: {
+                                        pre: { start: nowSec - 600, end: nowSec + 600 },
+                                        regular: { start: nowSec + 600, end: nowSec + 7200 },
+                                        post: { start: nowSec + 7200, end: nowSec + 10800 },
+                                    },
+                                },
+                                timestamp: [],
+                            }],
+                        },
+                    }),
+                };
+            });
+
+            const res = await priceService.fetchPricesWeb(['NVDA']);
+            expect(res).toHaveLength(1);
+            expect(res[0].price).toBe(127.53);
+            expect(res[0].extendedHours?.session).toBe('pre');
+            expect(res[0].extendedHours?.price).toBe(127.38);
         });
     });
 });

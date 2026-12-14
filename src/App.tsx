@@ -17,7 +17,9 @@ import {
   HelpCircle,
   Pencil,
   BarChart2,
-  CandlestickChart
+  CandlestickChart,
+  Sun,
+  Moon
 } from "lucide-react";
 import {
   PieChart as RePieChart,
@@ -35,7 +37,7 @@ import { db, type Asset, type SellRecord, type ExchangeConfig } from "./db/datab
 import { PerformanceView } from "./components/PerformanceView";
 import { useGoogleLogin } from "@react-oauth/google";
 import { syncService } from "./services/sync";
-import { priceService } from "./services/price";
+import { priceService, type ExtendedHoursQuote, type PriceResult } from "./services/price";
 import { exchangeService } from "./services/exchange";
 import AddAssetModal from "./components/AddAssetModal";
 import EditAssetModal from "./components/EditAssetModal";
@@ -124,6 +126,7 @@ function App() {
 
   const [syncStatus, setSyncStatus] = useState<string>("");
   const [exchangeRate, setExchangeRate] = useState<number>(32.5);
+  const [extendedQuotes, setExtendedQuotes] = useState<Record<string, ExtendedHoursQuote>>({});
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<any>(null);
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
@@ -551,6 +554,7 @@ function App() {
 
       if (uniqueSymbols.length > 0) {
         const prices = await priceService.fetchPrices(uniqueSymbols);
+        syncExtendedQuotesFromResults(uniqueSymbols, prices);
         if (prices.length > 0) {
           const priceMap = new Map<string, number>();
           for (const p of prices) {
@@ -678,7 +682,9 @@ function App() {
       if (uniqueSymbols.length === 0) return;
 
       const prices = await priceService.fetchPrices(uniqueSymbols);
-      if (!isMountedRef.current || typeof window === 'undefined' || prices.length === 0) return;
+      if (!isMountedRef.current || typeof window === 'undefined') return;
+      syncExtendedQuotesFromResults(uniqueSymbols, prices);
+      if (prices.length === 0) return;
 
       const priceMap = new Map<string, number>();
       for (const p of prices) {
@@ -727,12 +733,85 @@ function App() {
     }
   }, []);
 
-  const handleTerminalLivePrice = useCallback(async (symbol: string, price: number) => {
+  const syncExtendedQuotesFromResults = useCallback((fetchedSymbols: string[], results: PriceResult[]) => {
+    if (fetchedSymbols.length === 0) return;
+    const extBySym = new Map<string, ExtendedHoursQuote>();
+    for (const res of results) {
+      if (res.extendedHours) {
+        extBySym.set(res.symbol.trim().toUpperCase(), res.extendedHours);
+      }
+    }
+    setExtendedQuotes((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rawSym of fetchedSymbols) {
+        const key = rawSym.trim().toUpperCase();
+        if (!key) continue;
+        const incoming = extBySym.get(key);
+        if (incoming) {
+          const cur = prev[key];
+          if (
+            !cur
+            || cur.session !== incoming.session
+            || cur.price !== incoming.price
+            || cur.change !== incoming.change
+            || cur.changePercent !== incoming.changePercent
+          ) {
+            next[key] = incoming;
+            changed = true;
+          }
+        } else if (key in next) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleTerminalLivePrice = useCallback(async (
+    symbol: string,
+    price: number,
+    extendedHours?: ExtendedHoursQuote | null,
+  ) => {
     if (!isMountedRef.current || typeof window === 'undefined') return;
     if (!Number.isFinite(price) || price <= 0 || !symbol.trim()) return;
     try {
       const allAssets = await db.assets.toArray();
       if (!isMountedRef.current || typeof window === 'undefined') return;
+
+      if (extendedHours !== undefined) {
+        const matchedKeys = new Set<string>([symbol.trim().toUpperCase()]);
+        for (const asset of allAssets) {
+          if (symbolsMatch(asset.symbol, symbol)) {
+            matchedKeys.add(asset.symbol.trim().toUpperCase());
+          }
+        }
+        setExtendedQuotes((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const key of matchedKeys) {
+            if (extendedHours) {
+              const cur = prev[key];
+              if (
+                !cur
+                || cur.session !== extendedHours.session
+                || cur.price !== extendedHours.price
+                || cur.change !== extendedHours.change
+                || cur.changePercent !== extendedHours.changePercent
+              ) {
+                next[key] = extendedHours;
+                changed = true;
+              }
+            } else if (key in next) {
+              delete next[key];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
       const now = Date.now();
       const updates = allAssets
         .filter(
@@ -1135,6 +1214,40 @@ function App() {
                           <CandlestickChart size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
                           {displayValue(asset.currentPrice || 0, '$')} {t('perUnit')}
                         </p>
+                        {asset.market === 'US' && (() => {
+                          const ext = extendedQuotes[asset.symbol.trim().toUpperCase()];
+                          if (!ext) return null;
+                          const isUp = ext.changePercent > 0;
+                          const isDown = ext.changePercent < 0;
+                          return (
+                            <p
+                              className="asset-ext-quote"
+                              data-testid={`asset-ext-quote-${asset.symbol}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openInTerminal(asset.symbol);
+                              }}
+                              title={t('openInTerminal')}
+                            >
+                              <span className={`ext-session-icon ${ext.session}`} aria-hidden="true">
+                                {ext.session === 'pre' ? <Sun size={11} /> : <Moon size={11} />}
+                              </span>
+                              <span>{ext.session === 'pre' ? t('preMarket') : t('afterHours')}</span>
+                              <span className="ext-price">
+                                {displayValue(
+                                  ext.price.toLocaleString(undefined, {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  }),
+                                  '$',
+                                )}
+                              </span>
+                              <span className={`ext-delta ${isUp ? 'positive' : isDown ? 'negative' : ''}`}>
+                                ({isUp ? '+' : ''}{ext.changePercent.toFixed(2)}%)
+                              </span>
+                            </p>
+                          );
+                        })()}
                       </div>
                       <div className="asset-actions">
                         <button
