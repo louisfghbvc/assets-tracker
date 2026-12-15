@@ -1,132 +1,175 @@
 /**
  * AssetTracker CORS Proxy Worker
- * 
- * This Cloudflare Worker acts as a CORS proxy to enable the AssetTracker
- * GitHub Pages deployment to fetch financial data from various APIs without
- * being blocked by browser CORS policies.
+ *
+ * Hardened Cloudflare Worker acting as a scoped CORS proxy for AssetTracker:
+ * - Restricts proxied targets to an explicit HTTPS allowlist of financial data providers
+ * - Restricts browser CORS access to verified AssetTracker origins + localhost dev
  */
 
-export default {
-    async fetch(request, env, ctx) {
-        // Handle CORS preflight requests
-        if (request.method === 'OPTIONS') {
-            return handlePreflight();
-        }
+export const ALLOWED_TARGET_HOSTS = new Set([
+    'query1.finance.yahoo.com',
+    'query2.finance.yahoo.com',
+    'feeds.finance.yahoo.com',
+    'tw.stock.yahoo.com',
+    'mis.twse.com.tw',
+    'www.twse.com.tw',
+    'openapi.twse.com.tw',
+    'www.tpex.org.tw',
+    'news.google.com',
+    'open.er-api.com',
+    'api.pionex.com',
+    'api.bitopro.com',
+]);
 
-        // Handle proxy requests
-        if (request.method === 'POST' && new URL(request.url).pathname === '/proxy') {
-            return handleProxyRequest(request);
-        }
+const STATIC_ALLOWED_ORIGINS = new Set([
+    'https://louisfghbvc.github.io',
+    'tauri://localhost',
+    'https://tauri.localhost',
+    'capacitor://localhost',
+]);
 
-        // Default response for unsupported routes
-        return new Response('AssetTracker CORS Proxy - Use POST /proxy', {
-            status: 200,
-            headers: corsHeaders(),
-        });
-    },
-};
+const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
-/**
- * Handle CORS preflight OPTIONS requests
- */
-function handlePreflight() {
-    return new Response(null, {
-        status: 204,
+export function isAllowedTargetUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return ALLOWED_TARGET_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+export function isAllowedOrigin(origin, env) {
+    if (!origin) return true;
+    const normalized = String(origin).trim();
+    if (!normalized) return true;
+    if (STATIC_ALLOWED_ORIGINS.has(normalized)) return true;
+    if (LOCAL_DEV_ORIGIN_RE.test(normalized)) return true;
+
+    const extra = typeof env?.ALLOWED_ORIGINS === 'string'
+        ? env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+    return extra.includes(normalized);
+}
+
+export function buildCorsHeaders(origin) {
+    const headers = {
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+        'Vary': 'Origin',
+    };
+    if (origin) {
+        headers['Access-Control-Allow-Origin'] = origin;
+    }
+    return headers;
+}
+
+function jsonResponse(payload, status, origin) {
+    return new Response(JSON.stringify(payload), {
+        status,
         headers: {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-            'Access-Control-Allow-Headers': '*',
-            'Access-Control-Max-Age': '86400', // 24 hours
+            ...buildCorsHeaders(origin),
+            'Content-Type': 'application/json',
         },
     });
 }
 
-/**
- * Handle proxy POST requests
- */
-async function handleProxyRequest(request) {
+function handlePreflight(origin) {
+    return new Response(null, {
+        status: 204,
+        headers: {
+            ...buildCorsHeaders(origin),
+            'Access-Control-Max-Age': '86400',
+        },
+    });
+}
+
+async function handleProxyRequest(request, origin) {
+    let body;
     try {
-        // Parse request body
-        const body = await request.json();
-        const targetUrl = body.url;
+        body = await request.json();
+    } catch {
+        return jsonResponse({ error: 'Invalid JSON request body' }, 400, origin);
+    }
 
-        // Validate target URL
-        if (!targetUrl || typeof targetUrl !== 'string') {
-            return jsonError('Missing or invalid "url" field in request body', 400);
-        }
+    const targetUrl = body?.url;
+    if (!targetUrl || typeof targetUrl !== 'string') {
+        return jsonResponse({ error: 'Missing or invalid "url" field in request body' }, 400, origin);
+    }
 
-        // Validate URL format
-        let url;
-        try {
-            url = new URL(targetUrl);
-        } catch (e) {
-            return jsonError(`Invalid URL: ${targetUrl}`, 400);
-        }
+    if (!isAllowedTargetUrl(targetUrl)) {
+        return jsonResponse({ error: 'Target host is not allowed' }, 403, origin);
+    }
 
-        // Forward the request to the target URL
-        // Copy headers from original request (excluding Host and other hop-by-hop headers)
+    try {
         const forwardHeaders = new Headers();
+        const skipHeaders = new Set([
+            'host',
+            'connection',
+            'keep-alive',
+            'transfer-encoding',
+            'upgrade',
+            'origin',
+            'referer',
+            'content-length',
+        ]);
         for (const [key, value] of request.headers.entries()) {
-            // Skip headers that shouldn't be forwarded
-            if (!['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade'].includes(key.toLowerCase())) {
+            if (!skipHeaders.has(key.toLowerCase())) {
                 forwardHeaders.set(key, value);
             }
         }
 
-        // Set a real-browser User-Agent if none provided. Required because Google News RSS
-        // (news.google.com) returns a "Sorry..." bot-detection page when the User-Agent
-        // looks like a worker/bot. Browsers cannot set User-Agent from JS, so the proxy
-        // has to fill it in.
+        // Google News RSS blocks bot-like User-Agents; browsers cannot override User-Agent from JS.
         if (!forwardHeaders.has('User-Agent') && !forwardHeaders.has('user-agent')) {
-            forwardHeaders.set('User-Agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+            forwardHeaders.set(
+                'User-Agent',
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            );
         }
 
-        // Make the proxied request
         const response = await fetch(targetUrl, {
             method: body.method || 'GET',
             headers: forwardHeaders,
             body: body.body ? JSON.stringify(body.body) : undefined,
         });
 
-        // Get response body
         const responseBody = await response.text();
-
-        // Return response with CORS headers
         return new Response(responseBody, {
             status: response.status,
             statusText: response.statusText,
             headers: {
-                ...corsHeaders(),
+                ...buildCorsHeaders(origin),
                 'Content-Type': response.headers.get('Content-Type') || 'application/json',
             },
         });
-
     } catch (error) {
-        console.error('Proxy error:', error);
-        return jsonError(`Proxy request failed: ${error.message}`, 500);
+        const msg = error instanceof Error ? error.message : String(error);
+        return jsonResponse({ error: `Proxy request failed: ${msg}` }, 500, origin);
     }
 }
 
-/**
- * Standard CORS headers
- */
-function corsHeaders() {
-    return {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': '*',
-    };
-}
+export default {
+    async fetch(request, env) {
+        const origin = request.headers.get('Origin') || '';
+        if (!isAllowedOrigin(origin, env)) {
+            return jsonResponse({ error: 'Origin is not allowed' }, 403, '');
+        }
 
-/**
- * Return JSON error response
- */
-function jsonError(message, status = 400) {
-    return new Response(JSON.stringify({ error: message }), {
-        status,
-        headers: {
-            ...corsHeaders(),
-            'Content-Type': 'application/json',
-        },
-    });
-}
+        if (request.method === 'OPTIONS') {
+            return handlePreflight(origin);
+        }
+
+        if (request.method === 'POST' && new URL(request.url).pathname === '/proxy') {
+            return handleProxyRequest(request, origin);
+        }
+
+        return new Response('AssetTracker CORS Proxy - Use POST /proxy', {
+            status: 200,
+            headers: buildCorsHeaders(origin),
+        });
+    },
+};

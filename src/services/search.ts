@@ -1,4 +1,5 @@
 import Fuse from 'fuse.js';
+import { fetchJsonWithFallback } from './proxy';
 
 export interface SearchResult {
     symbol: string;
@@ -56,12 +57,11 @@ export const searchService = {
     },
 
     async searchTW(query: string): Promise<SearchResult[]> {
-        const proxy = "https://corsproxy.io/?";
         const url = `https://www.twse.com.tw/zh/api/codeQuery?query=${encodeURIComponent(query)}`;
 
         try {
-            const res = await fetch(`${proxy}${encodeURIComponent(url)}`);
-            const data = await res.json();
+            const { data } = await fetchJsonWithFallback<any>(url, { timeoutMs: 5000 });
+            if (!data) return [];
 
             return (data.suggestions || []).map((s: string) => {
                 const parts = s.trim().split(/\s+/);
@@ -82,12 +82,11 @@ export const searchService = {
     },
 
     async searchTPEx(query: string): Promise<SearchResult[]> {
-        const proxy = "https://corsproxy.io/?";
         const url = `https://www.tpex.org.tw/www/zh-tw/api/codeQuery?type=all&query=${encodeURIComponent(query)}`;
 
         try {
-            const res = await fetch(`${proxy}${encodeURIComponent(url)}`);
-            const data = await res.json();
+            const { data } = await fetchJsonWithFallback<any>(url, { timeoutMs: 5000 });
+            if (!data) return [];
 
             // Structure: { suggestions: [ { data: ["3293 鈊象\t3293"], type: "上櫃公司" } ] }
             return (data.suggestions || []).flatMap((group: any) =>
@@ -111,12 +110,11 @@ export const searchService = {
     },
 
     async searchYahoo(query: string, market: 'TW' | 'US' | 'Crypto'): Promise<SearchResult[]> {
-        const proxy = "https://corsproxy.io/?";
         const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=15`;
 
         try {
-            const res = await fetch(`${proxy}${encodeURIComponent(url)}`);
-            const data = await res.json();
+            const { data } = await fetchJsonWithFallback<any>(url, { timeoutMs: 5000 });
+            if (!data) return [];
 
             return (data.quotes || [])
                 .filter((q: any) => q.quoteType === 'EQUITY' || q.quoteType === 'CRYPTOCURRENCY' || q.quoteType === 'ETF')

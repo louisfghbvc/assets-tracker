@@ -4,6 +4,7 @@ import { searchService } from '../search';
 describe('searchService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.unstubAllEnvs();
         globalThis.fetch = vi.fn();
     });
 
@@ -18,7 +19,9 @@ describe('searchService', () => {
         };
 
         (globalThis.fetch as any).mockResolvedValue({
-            json: async () => mockResponse,
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(mockResponse),
         });
 
         const results = await searchService.searchTW('2330');
@@ -40,7 +43,9 @@ describe('searchService', () => {
         };
 
         (globalThis.fetch as any).mockResolvedValue({
-            json: async () => mockResponse,
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(mockResponse),
         });
 
         const results = await searchService.searchTPEx('3293');
@@ -84,7 +89,9 @@ describe('searchService', () => {
         };
 
         (globalThis.fetch as any).mockResolvedValue({
-            json: async () => mockYahooResp,
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(mockYahooResp),
         });
 
         const results = await searchService.searchYahoo('AAPL', 'US');
@@ -101,7 +108,9 @@ describe('searchService', () => {
         };
 
         (globalThis.fetch as any).mockResolvedValue({
-            json: async () => mockYahooResp,
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(mockYahooResp),
         });
 
         const results = await searchService.searchYahoo('BTC', 'Crypto');
@@ -112,11 +121,35 @@ describe('searchService', () => {
 
     it('should handle empty Yahoo response', async () => {
         (globalThis.fetch as any).mockResolvedValue({
-            json: async () => ({ quotes: [] }),
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ quotes: [] }),
         });
 
         const results = await searchService.searchYahoo('INVALID', 'US');
         expect(results).toEqual([]);
+    });
+
+    it('routes TWSE, TPEx, and Yahoo search through Cloudflare Worker first without calling corsproxy.io', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.test/proxy');
+        (globalThis.fetch as any).mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+                suggestions: ['2330 台積電'],
+                quotes: [{ symbol: 'AAPL', shortname: 'Apple Inc.', quoteType: 'EQUITY' }],
+            }),
+        });
+
+        const tw = await searchService.searchTW('2330');
+        const us = await searchService.searchYahoo('AAPL', 'US');
+
+        expect(tw[0].symbol).toBe('2330.TW');
+        expect(us[0].symbol).toBe('AAPL');
+
+        const calledUrls = (globalThis.fetch as any).mock.calls.map((c: any[]) => String(c[0]));
+        expect(calledUrls.every((u: string) => u === 'https://worker.test/proxy')).toBe(true);
+        expect(calledUrls.some((u: string) => u.includes('corsproxy.io'))).toBe(false);
     });
 
     it('should handle fetch errors gracefully', async () => {

@@ -73,6 +73,12 @@ Cloudflare Workers free tier includes:
 - 10ms CPU time per request
 - More than sufficient for personal AssetTracker usage
 
+## Security & Allowlists
+
+The worker enforces:
+- **HTTPS-only target host allowlist** (`ALLOWED_TARGET_HOSTS` in `src/index.js`): permits only Yahoo Finance (`query1`/`query2`/`feeds`/`tw.stock`), TWSE/TPEx (`mis`/`www`/`openapi`), Google News RSS, `open.er-api.com`, `api.pionex.com`, and `api.bitopro.com`. Requests to other hosts, HTTP URLs, or credentialed URLs receive `403 Forbidden`.
+- **Origin allowlist**: allows `https://louisfghbvc.github.io`, Tauri/Capacitor WebView origins, and localhost/127.0.0.1 dev ports. Additional origins can be configured via a comma-separated `ALLOWED_ORIGINS` environment variable in Wrangler/Cloudflare.
+
 ## Monitoring
 
 View worker analytics and logs:

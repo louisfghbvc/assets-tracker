@@ -5331,5 +5331,14 @@ input:focus {
   }
 }
 
+.tab-lazy-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  width: 100%;
+}
+
+
 
 

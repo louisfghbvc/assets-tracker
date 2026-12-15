@@ -56,6 +56,33 @@ export default defineConfig(async () => ({
     },
   },
 
+  // Build chunking to keep Page 1 entry bundle fast and split heavy chart/UI dependencies
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/node_modules/react/') || id.includes('/node_modules/react-dom/') || id.includes('/node_modules/scheduler/')) {
+            return 'vendor-react';
+          }
+          if (id.includes('/node_modules/lightweight-charts/') || id.includes('/node_modules/fancy-canvas/')) {
+            return 'vendor-lightweight-charts';
+          }
+          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-') || id.includes('/node_modules/victory-vendor/')) {
+            return 'vendor-recharts';
+          }
+          if (id.includes('/node_modules/dexie')) {
+            return 'vendor-dexie';
+          }
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'vendor-icons';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

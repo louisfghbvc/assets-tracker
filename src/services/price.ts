@@ -1,4 +1,4 @@
-import { fetchViaProxy, fetchViaProxyDetailed } from './proxy';
+import { DEFAULT_FALLBACK_PROXIES, fetchJsonWithFallback } from './proxy';
 import { isUsOvernightSession } from '../utils/marketHours';
 
 export interface ExtendedHoursQuote {
@@ -238,10 +238,6 @@ export interface CandleData {
 const BENCHMARK_CACHE_TTL_MS = 60 * 60 * 1000;
 const V7_QUOTE_COOLDOWN_MS = 10 * 60 * 1000;
 
-function isUpstreamAuthErrorJson(json: any): boolean {
-    return json?.finance?.error?.code === 'Unauthorized';
-}
-
 export function parseTwsePrice(msg: any): number {
     if (!msg) return 0;
     const parseField = (val: any): number => {
@@ -328,87 +324,22 @@ export const priceService = {
         if (symbols.length === 0) return [];
 
         // Helper function to fetch with timeout (for fallback proxies)
-        const fetchWithTimeout = async (url: string, timeoutMs = 5000): Promise<Response> => {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), timeoutMs);
-            try {
-                const response = await fetch(url, { signal: controller.signal });
-                clearTimeout(timeout);
-                return response;
-            } catch (error) {
-                clearTimeout(timeout);
-                throw error;
-            }
-        };
-
-        // Fallback proxy list (used if worker fails or is not configured)
-        const fallbackProxies = [
-            "https://api.codetabs.com/v1/proxy?quest=",
-            "https://api.allorigins.win/raw?url="
-        ];
-
         const fetchJsonFromUrl = async (targetUrl: string, timeoutMs = 5000): Promise<any> => {
-            // Try Cloudflare Worker first
-            const workerResult = await fetchViaProxyDetailed(targetUrl, timeoutMs);
-            if (workerResult.status === 401 || workerResult.status === 403) {
+            const { data, authError } = await fetchJsonWithFallback(targetUrl, {
+                timeoutMs,
+                fallbackTimeoutMs: Math.min(timeoutMs, 3000),
+                validateJson: (json) => Boolean(
+                    json
+                    && !json.error
+                    && !json.finance?.error
+                    && !json.chart?.error
+                    && !json.quoteResponse?.error
+                ),
+            });
+            if (authError) {
                 return { __upstreamAuthError: true };
             }
-            if (workerResult.response) {
-                try {
-                    const text = await workerResult.response.text();
-                    let json: any;
-                    try {
-                        json = JSON.parse(text);
-                        if (json && json.contents) {
-                            try { json = JSON.parse(json.contents); } catch {}
-                        }
-                        if (isUpstreamAuthErrorJson(json)) {
-                            return { __upstreamAuthError: true };
-                        }
-                        if (json && !json.error && !json.finance?.error && !json.chart?.error && !json.quoteResponse?.error) {
-                            return json;
-                        }
-                    } catch {}
-                } catch {}
-            }
-
-            // Try fallback proxies with bounded per-proxy timeout
-            const proxyTimeoutMs = Math.min(timeoutMs, 3000);
-            for (let i = 0; i < fallbackProxies.length; i++) {
-                const proxy = fallbackProxies[i];
-                const fullUrl = proxy + encodeURIComponent(targetUrl);
-                try {
-                    const res = await fetchWithTimeout(fullUrl, proxyTimeoutMs);
-                    if (res.status === 401 || res.status === 403) {
-                        return { __upstreamAuthError: true };
-                    }
-                    if (!res.ok) continue;
-
-                    const text = await res.text();
-                    if (text.includes('Too many requests') || text.includes('rate limit')) {
-                        continue;
-                    }
-
-                    let json: any;
-                    try {
-                        json = JSON.parse(text);
-                        if (json && json.contents) {
-                            try { json = JSON.parse(json.contents); } catch {}
-                        }
-                        if (isUpstreamAuthErrorJson(json)) {
-                            return { __upstreamAuthError: true };
-                        }
-                        if (json && !json.error && !json.finance?.error && !json.chart?.error && !json.quoteResponse?.error) {
-                            return json;
-                        }
-                    } catch {
-                        continue;
-                    }
-                } catch {
-                    continue;
-                }
-            }
-            return null;
+            return data;
         };
 
         const resultsMap = new Map<string, number>();
@@ -713,103 +644,34 @@ export const priceService = {
         const prePostParam = shouldIncludePrePost(yahooSymbol, interval) ? '&includePrePost=true' : '';
         const targetUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${yahooSymbol}?interval=${interval}&range=${range}${prePostParam}`;
 
-        const fetchWithTimeout = async (url: string, timeoutMs = 10000): Promise<Response> => {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), timeoutMs);
-            try {
-                const response = await fetch(url, { signal: controller.signal });
-                clearTimeout(timeout);
-                return response;
-            } catch (error) {
-                clearTimeout(timeout);
-                throw error;
-            }
-        };
+        const { data } = await fetchJsonWithFallback(targetUrl, {
+            timeoutMs: 10000,
+            fallbackTimeoutMs: 10000,
+            fallbackProxies: [...DEFAULT_FALLBACK_PROXIES, 'https://corsproxy.io/?'],
+            validateJson: (json) => Boolean(json?.chart?.result?.[0]),
+        });
 
-        // Try Cloudflare Worker first
-        const workerResponse = await fetchViaProxy(targetUrl);
-        if (workerResponse) {
-            try {
-                const json = await workerResponse.json();
-                const result = json.chart?.result?.[0];
-                if (result) {
-                    const ts = result.timestamp;
-                    const indicators = result.indicators.quote[0];
-                    const history: CandleData[] = [];
+        const result = data?.chart?.result?.[0];
+        if (!result) return [];
 
-                    if (ts) {
-                        for (let j = 0; j < ts.length; j++) {
-                            if (indicators.open?.[j]) {
-                                history.push({
-                                    time: ts[j],
-                                    open: indicators.open[j],
-                                    high: indicators.high[j],
-                                    low: indicators.low[j],
-                                    close: indicators.close[j],
-                                    volume: indicators.volume[j]
-                                });
-                            }
-                        }
-                        if (history.length > 0) {
-                            console.log(`✓ History for ${symbol} fetched via worker`);
-                            return history;
-                        }
-                    }
-                }
-            } catch {
-                // fall through to fallback proxies
+        const ts = result.timestamp;
+        const indicators = result.indicators?.quote?.[0];
+        if (!ts || !indicators) return [];
+
+        const history: CandleData[] = [];
+        for (let j = 0; j < ts.length; j++) {
+            if (indicators.open?.[j]) {
+                history.push({
+                    time: ts[j],
+                    open: indicators.open[j],
+                    high: indicators.high[j],
+                    low: indicators.low[j],
+                    close: indicators.close[j],
+                    volume: indicators.volume[j]
+                });
             }
         }
-
-        const fallbackProxies = [
-            "https://api.codetabs.com/v1/proxy?quest=",
-            "https://api.allorigins.win/raw?url=",
-            "https://corsproxy.io/?"
-        ];
-
-        for (let i = 0; i < fallbackProxies.length; i++) {
-            const proxy = fallbackProxies[i];
-            const fullUrl = proxy ? `${proxy}${encodeURIComponent(targetUrl)}` : targetUrl;
-
-            try {
-                const res = await fetchWithTimeout(fullUrl);
-                if (!res.ok) {
-                    continue;
-                }
-
-                const json = await res.json();
-                const result = json.chart?.result?.[0];
-                if (!result) continue;
-
-                const ts = result.timestamp;
-                const indicators = result.indicators.quote[0];
-                const history: CandleData[] = [];
-
-                if (!ts) continue;
-
-                for (let j = 0; j < ts.length; j++) {
-                    if (indicators.open?.[j]) {
-                        history.push({
-                            time: ts[j],
-                            open: indicators.open[j],
-                            high: indicators.high[j],
-                            low: indicators.low[j],
-                            close: indicators.close[j],
-                            volume: indicators.volume[j]
-                        });
-                    }
-                }
-
-                if (history.length > 0) {
-                    console.log(`✓ History for ${symbol} fetched via fallback proxy ${i}`);
-                    return history;
-                }
-            } catch (e: any) {
-                continue;
-            }
-        }
-
-        return [];
+        return history;
     },
 
     // Module-level cache for benchmark prices (clears on page reload)
@@ -827,11 +689,6 @@ export const priceService = {
             if (cached) return cached;
         }
 
-        const fallbackProxies = [
-            "https://api.codetabs.com/v1/proxy?quest=",
-            "https://api.allorigins.win/raw?url="
-        ];
-
         // Narrow 7-day window around startDate to get the opening price
         const period1 = Math.floor(startDateMs / 1000);
         const period2 = Math.floor(startDateMs / 1000) + 7 * 86400;
@@ -839,25 +696,8 @@ export const priceService = {
         const currentUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}?interval=1m&range=1d`;
 
         const fetchJson = async (url: string): Promise<any> => {
-            const workerRes = await fetchViaProxy(url);
-            if (workerRes) {
-                try {
-                    const text = await workerRes.text();
-                    try { return JSON.parse(text); } catch { /* fall through */ }
-                } catch { /* fall through */ }
-            }
-            for (const proxy of fallbackProxies) {
-                try {
-                    const res = await fetch(proxy + encodeURIComponent(url));
-                    if (!res.ok) continue;
-                    const text = await res.text();
-                    try {
-                        const parsed = JSON.parse(text);
-                        return parsed.contents ? JSON.parse(parsed.contents) : parsed;
-                    } catch { continue; }
-                } catch { continue; }
-            }
-            return null;
+            const { data } = await fetchJsonWithFallback(url, { timeoutMs: 5000 });
+            return data;
         };
 
         try {

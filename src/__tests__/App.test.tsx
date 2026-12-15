@@ -94,7 +94,7 @@ describe('App', () => {
         expect(screen.getByText('AAPL')).toBeInTheDocument();
     });
 
-    it('keeps the history range filter, notes, and asset-change mode available', () => {
+    it('keeps the history range filter, notes, and asset-change mode available', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
         localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: '', picture: '' }));
         localStorage.setItem('app_language', 'en');
@@ -112,7 +112,8 @@ describe('App', () => {
         fireEvent.click(screen.getByTestId('tab-trend'));
 
         expect(screen.getByRole('button', { name: 'MAX' })).toHaveAttribute('aria-pressed', 'true');
-        expect(screen.getByTestId('trend-chart').getAttribute('data-dates')).toBe(`${olderDate},${recentDate}`);
+        const trendChart = await screen.findByTestId('trend-chart');
+        expect(trendChart.getAttribute('data-dates')).toBe(`${olderDate},${recentDate}`);
         expect(screen.getByText('USD 1,100')).toBeInTheDocument();
         expect(screen.getByText('Different currencies')).toBeInTheDocument();
 
@@ -126,7 +127,7 @@ describe('App', () => {
         expect(percentMode).toHaveAttribute('aria-pressed', 'true');
     });
 
-    it('renders AnnualHeatmap in Trend tab and highlights/expands selected snapshot on click', () => {
+    it('renders AnnualHeatmap in Trend tab and highlights/expands selected snapshot on click', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
         localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: '', picture: '' }));
         localStorage.setItem('app_language', 'en');
@@ -146,7 +147,7 @@ describe('App', () => {
         render(<App />);
         fireEvent.click(screen.getByTestId('tab-trend'));
 
-        expect(screen.getByTestId('annual-heatmap')).toBeInTheDocument();
+        expect(await screen.findByTestId('annual-heatmap')).toBeInTheDocument();
 
         // Restrict range to 1W so oldDate is outside filteredHistory initially
         fireEvent.click(screen.getByRole('button', { name: '1W' }));
@@ -266,8 +267,9 @@ describe('App', () => {
         expect(screen.getByText('資產配置圖表')).toBeInTheDocument();
     });
 
-    it('should render PerformanceView when performance tab is clicked', () => {
+    it('should render PerformanceView when performance tab is clicked', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
         const mockAssets = [
             { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 150, cost: 140, type: 'stock', source: 'manual', purchaseDate: Date.now() - 400 * 86400000 }
         ];
@@ -278,7 +280,7 @@ describe('App', () => {
         fireEvent.click(perfTab);
 
         // Assert a string unique to PerformanceView (not the tab label)
-        expect(screen.getByText('績效總覽')).toBeInTheDocument();
+        expect(await screen.findByText('績效總覽')).toBeInTheDocument();
     });
 
     it('should display exchange lastError on settings tab when sync failed', () => {
@@ -359,6 +361,7 @@ describe('App', () => {
 
     it('renders 6 navigation tabs and opens Terminal from asset card with compact header', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
         localStorage.setItem('app_language', 'en');
         const mockAssets = [
             { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' }
@@ -391,14 +394,15 @@ describe('App', () => {
         const openTerminalBtn = screen.getByTestId('open-terminal-AAPL');
         fireEvent.click(openTerminalBtn);
 
-        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.balance-section')).toBeNull();
         expect(screen.getByTestId('privacy-toggle')).toBeInTheDocument();
     });
 
-    it('opens Terminal directly when clicking asset card unit price and does not open legacy chart modal', () => {
+    it('opens Terminal directly when clicking asset card unit price and does not open legacy chart modal', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
         localStorage.setItem('app_language', 'en');
         const mockAssets = [
             { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' }
@@ -418,7 +422,7 @@ describe('App', () => {
 
         fireEvent.click(screen.getByTestId('open-terminal-price-AAPL'));
 
-        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.chart-modal')).toBeNull();
         expect(document.querySelector('.tab-bar')).toBeNull();
@@ -486,7 +490,7 @@ describe('App', () => {
             // Switching to Watchlist tab pauses Assets-tab silent polling
             fetchPricesSpy.mockClear();
             fireEvent.click(screen.getByTestId('tab-terminal'));
-            expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
+            expect(await screen.findByTestId('watchlist-view')).toBeInTheDocument();
 
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(30_000);
@@ -500,6 +504,7 @@ describe('App', () => {
 
     it('uses two-tier navigation: Terminal tab opens Watchlist keeping tab-bar visible, row click opens fullscreen TerminalView', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
         localStorage.setItem('app_language', 'zh');
         const mockAssets = [
             { id: 1, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' },
@@ -519,21 +524,21 @@ describe('App', () => {
 
         // Click Terminal tab -> WatchlistView (tab-bar stays visible, no balance section)
         fireEvent.click(screen.getByTestId('tab-terminal'));
-        expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('watchlist-view')).toBeInTheDocument();
         expect(screen.queryByTestId('terminal-view')).toBeNull();
         expect(document.querySelector('.tab-bar')).not.toBeNull();
         expect(document.querySelector('.balance-section')).toBeNull();
 
         // Click row -> fullscreen TerminalView (tab-bar hidden)
         fireEvent.click(screen.getByTestId('watchlist-row-AAPL'));
-        expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.tab-bar')).toBeNull();
 
         // Click close -> returns to WatchlistView with tab-bar restored
         fireEvent.click(screen.getByTestId('terminal-close-btn'));
         expect(screen.queryByTestId('terminal-view')).toBeNull();
-        expect(screen.getByTestId('watchlist-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('watchlist-view')).toBeInTheDocument();
         expect(document.querySelector('.tab-bar')).not.toBeNull();
     });
 

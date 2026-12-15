@@ -1,4 +1,4 @@
-import { fetchViaProxy } from './proxy';
+import { fetchTextWithFallback, fetchViaProxy } from './proxy';
 import { inferTerminalMarket, toChartQuerySymbol } from './terminalData';
 
 export type AssetKind = 'equity' | 'etf' | 'index' | 'crypto';
@@ -619,51 +619,12 @@ export function formatBannerNewsTimestamp(timestampMs: number, language: 'zh' | 
     return `${hh}:${mm} · ${dateStr}`;
 }
 
-const FALLBACK_PROXIES = [
-    'https://api.codetabs.com/v1/proxy?quest=',
-    'https://api.allorigins.win/raw?url=',
-];
-
-async function fetchWithAbortTimeout(url: string, timeoutMs: number): Promise<Response | null> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timer);
-        return res;
-    } catch {
-        clearTimeout(timer);
-        return null;
-    }
-}
-
 async function fetchTextViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<string | null> {
-    try {
-        const res = await fetchViaProxy(url, timeoutMs);
-        if (res && res.ok) {
-            return await res.text();
-        }
-    } catch {
-        // Fall back to public proxies when Cloudflare Worker is unconfigured or unavailable
-    }
-
-    const proxyTimeoutMs = Math.min(timeoutMs, 3500);
-    for (const prefix of FALLBACK_PROXIES) {
-        const fullUrl = `${prefix}${encodeURIComponent(url)}`;
-        const res = await fetchWithAbortTimeout(fullUrl, proxyTimeoutMs);
-        if (!res || !res.ok) continue;
-        try {
-            const text = await res.text();
-            if (!text || text.includes('Too many requests') || text.includes('rate limit')) {
-                continue;
-            }
-            return text;
-        } catch {
-            continue;
-        }
-    }
-
-    return null;
+    const { text } = await fetchTextWithFallback(url, {
+        timeoutMs,
+        workerFetch: async (targetUrl, ms) => ({ response: await fetchViaProxy(targetUrl, ms) }),
+    });
+    return text;
 }
 
 async function fetchJsonViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any | null> {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, Fragment } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, Fragment, lazy, Suspense } from "react";
 import {
   TrendingUp,
   Wallet,
@@ -21,20 +21,12 @@ import {
   Sun,
   Moon
 } from "lucide-react";
-import {
-  PieChart as RePieChart,
-  Pie,
-  Cell,
-  ResponsiveContainer,
-  Tooltip
-} from 'recharts';
 import "./App.css";
 
 const GUIDE_BANNER_KEY = 'guide_banner_dismissed';
 
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, type Asset, type SellRecord, type ExchangeConfig } from "./db/database";
-import { PerformanceView } from "./components/PerformanceView";
 import { useGoogleLogin } from "@react-oauth/google";
 import { syncService } from "./services/sync";
 import { priceService, type ExtendedHoursQuote, type PriceResult } from "./services/price";
@@ -44,14 +36,29 @@ import EditAssetModal from "./components/EditAssetModal";
 import SellAssetModal from "./components/SellAssetModal";
 import { translations, Language } from "./translations";
 import { historyService } from "./services/history";
-import { TrendChart } from "./components/TrendChart";
-import { AnnualHeatmap } from "./components/AnnualHeatmap";
-import { TerminalView } from "./components/TerminalView";
-import { WatchlistView } from "./components/WatchlistView";
 import { subscribeMultiLiveQuotes, type LiveStreamSource, type LiveStreamState, type LiveTick } from "./services/liveStream";
 import { AUTO_REFRESH_INTERVAL_MS, isMarketActiveForPolling } from "./utils/marketHours";
 import { loadTerminalPreferences, saveTerminalPreferences, symbolsMatch, toChartQuerySymbol } from "./services/terminalData";
 import { AssetLogo } from "./components/AssetLogo";
+
+const AllocationPieChart = lazy(() =>
+  import("./components/AllocationPieChart").then((m) => ({ default: m.AllocationPieChart }))
+);
+const PerformanceView = lazy(() =>
+  import("./components/PerformanceView").then((m) => ({ default: m.PerformanceView }))
+);
+const TrendChart = lazy(() =>
+  import("./components/TrendChart").then((m) => ({ default: m.TrendChart }))
+);
+const AnnualHeatmap = lazy(() =>
+  import("./components/AnnualHeatmap").then((m) => ({ default: m.AnnualHeatmap }))
+);
+const TerminalView = lazy(() =>
+  import("./components/TerminalView").then((m) => ({ default: m.TerminalView }))
+);
+const WatchlistView = lazy(() =>
+  import("./components/WatchlistView").then((m) => ({ default: m.WatchlistView }))
+);
 
 const COLORS = ["#3b82f6", "#6366f1", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#84cc16", "#06b6d4"];
 const MARKET_COLORS: Record<string, string[]> = {
@@ -1955,37 +1962,12 @@ function App() {
 
               {(statsView === 'market' ? marketData.length : assetData.length) > 0 ? (
                 <div className="chart-wrapper">
-                  <ResponsiveContainer width="100%" height={300}>
-                    <RePieChart>
-                      <Pie
-                        data={statsView === 'market' ? marketData : assetData}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={80}
-                        outerRadius={100}
-                        paddingAngle={5}
-                        dataKey="value"
-                        stroke="none"
-                      >
-                        {(statsView === 'market' ? marketData : assetData).map((_entry, index) => (
-                          <Cell
-                            key={`cell-${index}`}
-                            fill={statsView === 'market' ? COLORS[index % COLORS.length] : assetColors[index]}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          background: 'rgba(18, 18, 23, 0.9)',
-                          border: '1px solid var(--glass-border)',
-                          borderRadius: '12px',
-                          color: '#fff'
-                        }}
-                        itemStyle={{ color: '#fff' }}
-                        formatter={(value: any) => value !== undefined ? `$${Number(value).toLocaleString()}` : ''}
-                      />
-                    </RePieChart>
-                  </ResponsiveContainer>
+                  <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+                    <AllocationPieChart
+                      data={statsView === 'market' ? marketData : assetData}
+                      colors={statsView === 'market' ? COLORS : assetColors}
+                    />
+                  </Suspense>
                   <div className="chart-center-label">
                     <p className="label">{t('total')}</p>
                     <p className="amount">${(totalBalance / 1000).toFixed(1)}k</p>
@@ -2079,21 +2061,23 @@ function App() {
                 </div>
               </div>
 
-              <TrendChart
-                data={filteredHistory}
-                darkMode={true}
-                mode={trendMode}
-                language={language}
-                hideValues={hideValues}
-              />
+              <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+                <TrendChart
+                  data={filteredHistory}
+                  darkMode={true}
+                  mode={trendMode}
+                  language={language}
+                  hideValues={hideValues}
+                />
 
-              <AnnualHeatmap
-                data={history ?? []}
-                language={language}
-                hideValues={hideValues}
-                selectedDate={selectedHeatmapDate}
-                onSelectDate={handleSelectHeatmapDate}
-              />
+                <AnnualHeatmap
+                  data={history ?? []}
+                  language={language}
+                  hideValues={hideValues}
+                  selectedDate={selectedHeatmapDate}
+                  onSelectDate={handleSelectHeatmapDate}
+                />
+              </Suspense>
 
               {(() => {
                 const baseDisplayedHistory = filteredHistory.slice().reverse().slice(0, 15);
@@ -2209,44 +2193,50 @@ function App() {
 
       {/* Watchlist / Terminal Tab */}
       {activeTab === 'terminal' && !isTerminalDetailOpen && (
-        <WatchlistView
-          holdings={terminalHoldings}
-          language={language}
-          onSelectSymbol={(sym) => {
-            terminalEntrySourceRef.current = 'watchlist';
-            setTerminalSymbol(sym);
-            setIsTerminalDetailOpen(true);
-          }}
-          onLivePriceUpdate={handleTerminalLivePrice}
-        />
+        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+          <WatchlistView
+            holdings={terminalHoldings}
+            language={language}
+            onSelectSymbol={(sym) => {
+              terminalEntrySourceRef.current = 'watchlist';
+              setTerminalSymbol(sym);
+              setIsTerminalDetailOpen(true);
+            }}
+            onLivePriceUpdate={handleTerminalLivePrice}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'terminal' && isTerminalDetailOpen && (
-        <TerminalView
-          holdings={terminalHoldings}
-          initialSymbol={terminalSymbol}
-          language={language}
-          hideValues={hideValues}
-          onInitialSymbolConsumed={handleInitialSymbolConsumed}
-          onClose={() => {
-            setIsTerminalDetailOpen(false);
-            if (terminalEntrySourceRef.current !== 'watchlist') {
-              setActiveTab(previousTabRef.current);
-            }
-          }}
-          onTogglePrivacy={() => setHideValues((v) => !v)}
-          onLivePriceUpdate={handleTerminalLivePrice}
-        />
+        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+          <TerminalView
+            holdings={terminalHoldings}
+            initialSymbol={terminalSymbol}
+            language={language}
+            hideValues={hideValues}
+            onInitialSymbolConsumed={handleInitialSymbolConsumed}
+            onClose={() => {
+              setIsTerminalDetailOpen(false);
+              if (terminalEntrySourceRef.current !== 'watchlist') {
+                setActiveTab(previousTabRef.current);
+              }
+            }}
+            onTogglePrivacy={() => setHideValues((v) => !v)}
+            onLivePriceUpdate={handleTerminalLivePrice}
+          />
+        </Suspense>
       )}
 
       {/* Performance Tab */}
       {activeTab === 'performance' && (effectiveAssets ?? assets) && (
-        <PerformanceView
-          assets={(effectiveAssets ?? assets)!}
-          exchangeRate={exchangeRate}
-          language={language}
-          hideValues={hideValues}
-        />
+        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+          <PerformanceView
+            assets={(effectiveAssets ?? assets)!}
+            exchangeRate={exchangeRate}
+            language={language}
+            hideValues={hideValues}
+          />
+        </Suspense>
       )}
 
       {/* Modal */}

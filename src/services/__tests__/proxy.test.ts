@@ -58,3 +58,74 @@ describe('fetchViaProxy', () => {
         );
     });
 });
+
+describe('fetchTextWithFallback and fetchJsonWithFallback', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.unstubAllEnvs();
+        vi.resetModules();
+        globalThis.fetch = vi.fn();
+    });
+
+    it('uses Worker first and skips public fallback proxies on Worker success', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.example.com/proxy');
+        (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: 123 }),
+        });
+
+        const { fetchJsonWithFallback } = await import('../proxy');
+        const res = await fetchJsonWithFallback<{ ok: number }>('https://query2.finance.yahoo.com/test');
+
+        expect(res).toEqual({ data: { ok: 123 } });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect((globalThis.fetch as any).mock.calls[0][0]).toBe('https://worker.example.com/proxy');
+    });
+
+    it('short-circuits on Worker HTTP 401/403 and Yahoo Unauthorized JSON without trying fallback proxies', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.example.com/proxy');
+        (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+            ok: false,
+            status: 401,
+            text: async () => 'Unauthorized',
+        });
+
+        const { fetchJsonWithFallback } = await import('../proxy');
+        const res401 = await fetchJsonWithFallback('https://query1.finance.yahoo.com/v7/finance/quote');
+        expect(res401).toEqual({ data: null, authError: true });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+        (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ finance: { error: { code: 'Unauthorized' } } }),
+        });
+        const resJsonAuth = await fetchJsonWithFallback('https://query1.finance.yahoo.com/v7/finance/quote');
+        expect(resJsonAuth).toEqual({ data: null, authError: true });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('falls through rate-limited or corrupt proxy 1 to proxy 2 and unwraps AllOrigins contents', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', '');
+        (globalThis.fetch as ReturnType<typeof vi.fn>)
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                text: async () => 'Too many requests from your IP',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ contents: JSON.stringify({ symbol: 'NVDA', price: 135 }) }),
+            });
+
+        const { fetchJsonWithFallback } = await import('../proxy');
+        const res = await fetchJsonWithFallback<{ symbol: string; price: number }>('https://query2.finance.yahoo.com/v8/chart');
+
+        expect(res).toEqual({ data: { symbol: 'NVDA', price: 135 } });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+        expect((globalThis.fetch as any).mock.calls[0][0]).toContain('api.codetabs.com');
+        expect((globalThis.fetch as any).mock.calls[1][0]).toContain('api.allorigins.win');
+    });
+});
