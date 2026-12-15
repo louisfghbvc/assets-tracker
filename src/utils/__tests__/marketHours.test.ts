@@ -4,6 +4,7 @@ import {
     getIntradayBucketSeconds,
     getMarketSessionState,
     isMarketActiveForPolling,
+    isUsOvernightSession,
 } from '../marketHours';
 
 describe('marketHours', () => {
@@ -35,22 +36,45 @@ describe('marketHours', () => {
         expect(isMarketActiveForPolling('TW', '2330.TW', new Date('2026-12-14T14:00:00+08:00'))).toBe(false);
     });
 
-    it('detects US regular, extended, and closed sessions across EDT summer and EST winter', () => {
+    it('detects US regular, extended (pre/post/overnight 24/5), and weekend closed sessions across EDT/EST', () => {
         // Summer (EDT, UTC-4)
         expect(getMarketSessionState('US', 'NVDA', new Date('2026-07-13T09:30:00-04:00'))).toBe('open');
         expect(getMarketSessionState('US', 'NVDA', new Date('2026-12-14T10:00:00-05:00'))).toBe('open');
         expect(getMarketSessionState('US', 'NVDA', new Date('2026-07-13T04:05:00-04:00'))).toBe('extended');
         expect(getMarketSessionState('US', 'NVDA', new Date('2026-07-13T19:50:00-04:00'))).toBe('extended');
-        expect(getMarketSessionState('US', 'NVDA', new Date('2026-07-13T21:00:00-04:00'))).toBe('closed');
+        expect(getMarketSessionState('US', 'NVDA', new Date('2026-07-13T21:00:00-04:00'))).toBe('extended');
+        expect(isUsOvernightSession(new Date('2026-07-13T21:00:00-04:00'))).toBe(true);
 
         // Winter (EST, UTC-5)
         expect(getMarketSessionState('US', 'AAPL', new Date('2026-12-14T15:55:00-05:00'))).toBe('open');
-        expect(getMarketSessionState('US', 'AAPL', new Date('2026-12-14T03:50:00-05:00'))).toBe('closed');
-        expect(getMarketSessionState('US', 'AAPL', new Date('2026-12-12T12:00:00-05:00'))).toBe('closed');
+        expect(getMarketSessionState('US', 'AAPL', new Date('2026-12-14T03:50:00-05:00'))).toBe('extended');
+        expect(isUsOvernightSession(new Date('2026-12-14T03:50:00-05:00'))).toBe(true);
         expect(isMarketActiveForPolling('US', 'AAPL', new Date('2026-12-14T07:00:00-05:00'))).toBe(true);
 
-        // US Index ignores pre/after-market extended session
+        // 24/5 boundaries: Sun 20:00 ET opens overnight -> Fri 04:00 ET closes week
+        const sunOvernight = new Date('2026-12-13T20:30:00-05:00'); // Taiwan Mon 09:30
+        expect(isUsOvernightSession(sunOvernight)).toBe(true);
+        expect(getMarketSessionState('US', 'NVDA', sunOvernight)).toBe('extended');
+
+        const sunClosed = new Date('2026-12-13T19:50:00-05:00');
+        expect(isUsOvernightSession(sunClosed)).toBe(false);
+        expect(getMarketSessionState('US', 'NVDA', sunClosed)).toBe('closed');
+
+        const friEarlyOvernight = new Date('2026-12-18T03:30:00-05:00');
+        expect(isUsOvernightSession(friEarlyOvernight)).toBe(true);
+        expect(getMarketSessionState('US', 'NVDA', friEarlyOvernight)).toBe('extended');
+
+        const friNightClosed = new Date('2026-12-18T21:00:00-05:00');
+        expect(isUsOvernightSession(friNightClosed)).toBe(false);
+        expect(getMarketSessionState('US', 'NVDA', friNightClosed)).toBe('closed');
+
+        const satClosed = new Date('2026-12-12T12:00:00-05:00');
+        expect(isUsOvernightSession(satClosed)).toBe(false);
+        expect(getMarketSessionState('US', 'AAPL', satClosed)).toBe('closed');
+
+        // US Index ignores pre/after-market/overnight extended session
         expect(getMarketSessionState('Index', '^GSPC', new Date('2026-12-14T10:00:00-05:00'))).toBe('open');
         expect(getMarketSessionState('Index', '^GSPC', new Date('2026-12-14T07:00:00-05:00'))).toBe('closed');
+        expect(getMarketSessionState('Index', '^GSPC', new Date('2026-12-15T03:30:00-05:00'))).toBe('closed');
     });
 });

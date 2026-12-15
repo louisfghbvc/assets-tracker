@@ -1,7 +1,8 @@
 import { fetchViaProxy, fetchViaProxyDetailed } from './proxy';
+import { isUsOvernightSession } from '../utils/marketHours';
 
 export interface ExtendedHoursQuote {
-    session: 'pre' | 'post';
+    session: 'pre' | 'post' | 'overnight';
     price: number;
     change: number;
     changePercent: number;
@@ -82,6 +83,32 @@ export function extractExtendedHoursFromQuote(quote: any, regularPrice: number):
         };
     }
 
+    if (state === 'OVERNIGHT') {
+        const extPrice = typeof quote.overnightMarketPrice === 'number' && Number.isFinite(quote.overnightMarketPrice) && quote.overnightMarketPrice > 0
+            ? quote.overnightMarketPrice
+            : (typeof quote.fulldayPrice === 'number' && Number.isFinite(quote.fulldayPrice) && quote.fulldayPrice > 0
+                ? quote.fulldayPrice
+                : undefined);
+        if (extPrice !== undefined) {
+            const change = typeof quote.overnightMarketChange === 'number' && Number.isFinite(quote.overnightMarketChange)
+                ? quote.overnightMarketChange
+                : extPrice - regularPrice;
+            const changePercent = typeof quote.overnightMarketChangePercent === 'number' && Number.isFinite(quote.overnightMarketChangePercent)
+                ? quote.overnightMarketChangePercent
+                : (change / regularPrice) * 100;
+            const timestamp = typeof quote.overnightMarketTime === 'number' && Number.isFinite(quote.overnightMarketTime)
+                ? quote.overnightMarketTime
+                : undefined;
+            return {
+                session: 'overnight',
+                price: extPrice,
+                change,
+                changePercent,
+                ...(timestamp !== undefined ? { timestamp } : {}),
+            };
+        }
+    }
+
     return undefined;
 }
 
@@ -104,11 +131,44 @@ export function extractExtendedHoursFromChart(
         return undefined;
     }
 
-    let session: 'pre' | 'post' | null = null;
+    const isOvernightNow = isUsOvernightSession(new Date(now * 1000));
+    const fullday = meta.fulldayPrice;
+
+    let session: 'pre' | 'post' | 'overnight' | null = null;
     if (periods?.pre && now >= periods.pre.start && now < periods.pre.end) {
         session = 'pre';
-    } else if (periods?.post && now >= periods.post.start) {
+    } else if (
+        periods?.post
+        && now >= periods.post.start
+        && (typeof periods.post.end !== 'number' || now < periods.post.end)
+    ) {
         session = 'post';
+    } else if (
+        (periods?.pre && now < periods.pre.start)
+        || (periods?.post && typeof periods.post.end === 'number' && now >= periods.post.end)
+    ) {
+        if (
+            isOvernightNow
+            && typeof fullday === 'number'
+            && Number.isFinite(fullday)
+            && fullday > 0
+            && Math.abs(fullday - regularPrice) > 1e-6
+        ) {
+            const change = fullday - regularPrice;
+            const changePercent = (change / regularPrice) * 100;
+            return {
+                session: 'overnight',
+                price: fullday,
+                change,
+                changePercent,
+            };
+        }
+        if (periods?.pre && now < periods.pre.start) {
+            return undefined;
+        }
+        if (periods?.post && typeof periods.post.end === 'number' && now >= periods.post.end) {
+            session = 'post';
+        }
     }
     if (!session) return undefined;
 
@@ -138,7 +198,6 @@ export function extractExtendedHoursFromChart(
     }
 
     if (extPrice === null) {
-        const fullday = meta.fulldayPrice;
         if (typeof fullday === 'number' && Number.isFinite(fullday) && fullday > 0) {
             if (
                 session === 'post'

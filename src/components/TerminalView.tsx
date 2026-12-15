@@ -377,7 +377,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
             const activeTf = timeframeRef.current;
             const shouldSyncParent = now - lastParentSyncAtRef.current >= 3_000;
 
-            if (tick.session === 'pre' || tick.session === 'post') {
+            if (tick.session === 'pre' || tick.session === 'post' || tick.session === 'overnight') {
                 const baseRegular = regularPriceOverrideRef.current ?? latestClose;
                 const change = typeof tick.change === 'number' && Number.isFinite(tick.change)
                     ? tick.change
@@ -888,8 +888,18 @@ export const TerminalView: FC<TerminalViewProps> = ({
             {extendedHours && (
                 <div className="terminal-ext-row" data-testid="terminal-extended-quote">
                     <span className={`terminal-ext-badge ${extendedHours.session}`}>
-                        {extendedHours.session === 'pre' ? <Sun size={12} /> : <Moon size={12} />}
-                        <span>{extendedHours.session === 'pre' ? t.terminalPreMarket : t.terminalAfterHours}</span>
+                        {extendedHours.session === 'pre'
+                            ? <Sun size={12} />
+                            : extendedHours.session === 'overnight'
+                                ? <Moon size={12} fill="currentColor" />
+                                : <Moon size={12} />}
+                        <span>
+                            {extendedHours.session === 'pre'
+                                ? t.terminalPreMarket
+                                : extendedHours.session === 'overnight'
+                                    ? t.terminalOvernight
+                                    : t.terminalAfterHours}
+                        </span>
                     </span>
                     <span className={`terminal-ext-price${extFlashDir ? ` flash-${extFlashDir}` : ''}`}>
                         {formatQuotePrice(extendedHours.price)}

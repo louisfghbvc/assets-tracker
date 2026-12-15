@@ -673,6 +673,25 @@ describe('App', () => {
             expect(extQuote).toHaveTextContent('$135.00');
             expect(screen.getByTestId('total-balance')).toHaveTextContent('42,250');
 
+            // Push US overnight tick -> shows 夜盤 label + purple moon icon, leaves regular totalBalance untouched
+            await act(async () => {
+                streamCallbacks.onTick({
+                    symbol: 'NVDA',
+                    price: 136.5,
+                    change: 6.5,
+                    changePercent: 5.0,
+                    timestampMs: Date.now() + 2000,
+                    session: 'overnight',
+                    source: 'yahoo-ws',
+                });
+                await vi.advanceTimersByTimeAsync(600);
+            });
+
+            expect(extQuote).toHaveTextContent('夜盤');
+            expect(extQuote).toHaveTextContent('$136.50');
+            expect(extQuote.querySelector('.ext-session-icon.overnight')).not.toBeNull();
+            expect(screen.getByTestId('total-balance')).toHaveTextContent('42,250');
+
             // Toggle pause -> closes stream and shows paused label
             const callsBeforePause = vi.mocked(subscribeMultiLiveQuotes).mock.calls.length;
             fireEvent.click(screen.getByTestId('assets-live-toggle'));

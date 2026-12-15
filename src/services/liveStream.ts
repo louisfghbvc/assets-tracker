@@ -11,7 +11,7 @@ export interface LiveTick {
     changePercent?: number;
     timestampMs: number;
     dayVolume?: number;
-    session?: 'pre' | 'regular' | 'post';
+    session?: 'pre' | 'regular' | 'post' | 'overnight';
     source: Exclude<LiveStreamSource, 'polling'>;
 }
 
@@ -75,10 +75,11 @@ function zigzagDecode(n: bigint): number {
     return Number((n >> 1n) ^ -(n & 1n));
 }
 
-function decodeYahooMarketHours(value: number): 'pre' | 'regular' | 'post' | undefined {
+function decodeYahooMarketHours(value: number): 'pre' | 'regular' | 'post' | 'overnight' | undefined {
     if (value === 0) return 'pre';
     if (value === 1) return 'regular';
     if (value === 2 || value === 3) return 'post';
+    if (value === 4) return 'overnight';
     return undefined;
 }
 
@@ -107,7 +108,7 @@ export function decodeYahooPricingData(base64: string): LiveTick | null {
     let id = '';
     let price = NaN;
     let timestampMs: number | undefined;
-    let session: 'pre' | 'regular' | 'post' | undefined;
+    let session: 'pre' | 'regular' | 'post' | 'overnight' | undefined;
     let changePercent: number | undefined;
     let dayVolume: number | undefined;
     let change: number | undefined;

@@ -285,8 +285,10 @@ export const translations = {
         watchlistSchemeIntl: "US",
         preMarket: "Pre",
         afterHours: "Post",
+        overnightMarket: "Overnight",
         terminalPreMarket: "Pre-Mkt",
         terminalAfterHours: "After-Hrs",
+        terminalOvernight: "Overnight",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -572,7 +574,9 @@ export const translations = {
         watchlistSchemeIntl: "國際",
         preMarket: "盤前",
         afterHours: "盤後",
+        overnightMarket: "夜盤",
         terminalPreMarket: "盤前",
         terminalAfterHours: "盤後",
+        terminalOvernight: "夜盤",
     }
 };

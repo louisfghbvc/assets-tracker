@@ -337,7 +337,7 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                 const sym = tick.symbol;
                 const prev = currentQuotes[sym];
 
-                if (tick.session === 'pre' || tick.session === 'post') {
+                if (tick.session === 'pre' || tick.session === 'post' || tick.session === 'overnight') {
                     const baseRegular = prev?.price ?? tick.price;
                     const extChange = typeof tick.change === 'number' && Number.isFinite(tick.change)
                         ? tick.change
@@ -806,7 +806,9 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                                         >
                                             {ext.session === 'pre'
                                                 ? <Sun size={11} className="ext-session-icon pre" />
-                                                : <Moon size={11} className="ext-session-icon post" />}
+                                                : ext.session === 'overnight'
+                                                    ? <Moon size={11} className="ext-session-icon overnight" fill="currentColor" />
+                                                    : <Moon size={11} className="ext-session-icon post" />}
                                             <span className="watchlist-ext-price">{formatPrice(ext.price)}</span>
                                             <span>
                                                 {ext.change > 0 ? '+' : ext.change < 0 ? '−' : ''}

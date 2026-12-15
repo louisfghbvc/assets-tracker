@@ -683,10 +683,32 @@ describe('priceService', () => {
                 price: 355.39,
             });
 
+            expect(extractExtendedHoursFromQuote({
+                marketState: 'OVERNIGHT',
+                overnightMarketPrice: 124.16,
+                overnightMarketChange: 0.54,
+                overnightMarketChangePercent: 0.4368,
+                overnightMarketTime: 1797325000,
+            }, 123.62)).toEqual({
+                session: 'overnight',
+                price: 124.16,
+                change: 0.54,
+                changePercent: 0.4368,
+                timestamp: 1797325000,
+            });
+
+            expect(extractExtendedHoursFromQuote({
+                marketState: 'OVERNIGHT',
+                fulldayPrice: 365.84,
+            }, 362.57)).toMatchObject({
+                session: 'overnight',
+                price: 365.84,
+            });
+
             expect(extractExtendedHoursFromQuote({ marketState: 'REGULAR', preMarketPrice: 127.38 }, 127.53)).toBeUndefined();
         });
 
-        it('extracts pre/post quotes from Yahoo chart metadata & bars and attaches them in fetchPricesWeb fallback', async () => {
+        it('extracts pre/post/overnight quotes from Yahoo chart metadata & bars and attaches them in fetchPricesWeb fallback', async () => {
             const periods = {
                 pre: { start: 1000, end: 2000 },
                 regular: { start: 2000, end: 3000 },
@@ -720,6 +742,71 @@ describe('priceService', () => {
                 price: 355.39,
                 timestamp: 3200,
             });
+
+            // Pre-dawn overnight (Tue 03:55 EST -> now < pre.start): extracts overnight fulldayPrice, ignores stale prior post bars
+            const tuePreDawn = Math.floor(Date.parse('2026-12-15T03:55:00-05:00') / 1000);
+            const tuePeriods = {
+                pre: { start: tuePreDawn + 300, end: tuePreDawn + 20100 },
+                regular: { start: tuePreDawn + 20100, end: tuePreDawn + 43500 },
+                post: { start: tuePreDawn + 43500, end: tuePreDawn + 57900 },
+            };
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 124.2, currentTradingPeriod: tuePeriods },
+                timestamp: [tuePreDawn - 3600],
+                indicators: { quote: [{ close: [122.0] }] },
+            }, 123.62, tuePreDawn)).toMatchObject({
+                session: 'overnight',
+                price: 124.2,
+            });
+
+            // No overnight trade diff (fullday === regularPrice) before pre.start -> undefined
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 123.62, currentTradingPeriod: tuePeriods },
+                timestamp: [tuePreDawn - 3600],
+                indicators: { quote: [{ close: [122.0] }] },
+            }, 123.62, tuePreDawn)).toBeUndefined();
+
+            // Evening overnight (Tue 21:00 EST -> now >= post.end): extracts overnight fulldayPrice
+            const tueNight = Math.floor(Date.parse('2026-12-15T21:00:00-05:00') / 1000);
+            const tueDayPeriods = {
+                pre: { start: tueNight - 61200, end: tueNight - 41400 },
+                regular: { start: tueNight - 41400, end: tueNight - 18000 },
+                post: { start: tueNight - 18000, end: tueNight - 3600 },
+            };
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 365.84, currentTradingPeriod: tueDayPeriods },
+                timestamp: [tueNight - 7200],
+                indicators: { quote: [{ close: [363.0] }] },
+            }, 362.57, tueNight)).toMatchObject({
+                session: 'overnight',
+                price: 365.84,
+            });
+
+            // Weekend (Sat 12:00 EST) must NEVER classify as overnight
+            const satNoon = Math.floor(Date.parse('2026-12-12T12:00:00-05:00') / 1000);
+            const monNextPeriods = {
+                pre: { start: satNoon + 144000, end: satNoon + 163800 },
+                regular: { start: satNoon + 163800, end: satNoon + 187200 },
+                post: { start: satNoon + 187200, end: satNoon + 201600 },
+            };
+            expect(extractExtendedHoursFromChart({
+                meta: { hasPrePostMarketData: true, fulldayPrice: 124.2, currentTradingPeriod: monNextPeriods },
+                timestamp: [],
+            }, 123.62, satNoon)).toBeUndefined();
+
+            const satAfterFriPost = extractExtendedHoursFromChart({
+                meta: {
+                    hasPrePostMarketData: true,
+                    fulldayPrice: 124.2,
+                    currentTradingPeriod: {
+                        pre: { start: satNoon - 115200, end: satNoon - 95400 },
+                        regular: { start: satNoon - 95400, end: satNoon - 72000 },
+                        post: { start: satNoon - 72000, end: satNoon - 57600 },
+                    },
+                },
+                timestamp: [],
+            }, 123.62, satNoon);
+            expect(satAfterFriPost?.session).not.toBe('overnight');
 
             const nowSec = Math.floor(Date.now() / 1000);
             (globalThis.fetch as any).mockImplementation(async (url: string, options?: any) => {

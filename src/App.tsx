@@ -1009,7 +1009,7 @@ function App() {
           if (key) matchedKeys.add(key);
         }
 
-        if (tick.session === 'pre' || tick.session === 'post') {
+        if (tick.session === 'pre' || tick.session === 'post' || tick.session === 'overnight') {
           const baseRegular =
             regularUpdates[normSym]
             ?? currentLive[normSym]
@@ -1598,9 +1598,19 @@ function App() {
                               title={t('openInTerminal')}
                             >
                               <span className={`ext-session-icon ${ext.session}`} aria-hidden="true">
-                                {ext.session === 'pre' ? <Sun size={11} /> : <Moon size={11} />}
+                                {ext.session === 'pre'
+                                  ? <Sun size={11} />
+                                  : ext.session === 'overnight'
+                                    ? <Moon size={11} fill="currentColor" />
+                                    : <Moon size={11} />}
                               </span>
-                              <span>{ext.session === 'pre' ? t('preMarket') : t('afterHours')}</span>
+                              <span>
+                                {ext.session === 'pre'
+                                  ? t('preMarket')
+                                  : ext.session === 'overnight'
+                                    ? t('overnightMarket')
+                                    : t('afterHours')}
+                              </span>
                               <span className="ext-price">
                                 {displayValue(
                                   ext.price.toLocaleString(undefined, {

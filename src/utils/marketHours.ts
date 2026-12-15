@@ -4,7 +4,7 @@ export const AUTO_REFRESH_INTERVAL_MS = 30_000;
 
 export type MarketSessionState = 'open' | 'extended' | 'closed' | 'always';
 
-function getLocalMarketClock(now: Date, timeZone: string): { isWeekday: boolean; minutes: number } {
+function getLocalMarketClock(now: Date, timeZone: string): { weekday: string; isWeekday: boolean; minutes: number } {
     const parts = new Intl.DateTimeFormat('en-US', {
         timeZone,
         weekday: 'short',
@@ -23,7 +23,21 @@ function getLocalMarketClock(now: Date, timeZone: string): { isWeekday: boolean;
     }
 
     const isWeekday = weekday !== 'Sat' && weekday !== 'Sun';
-    return { isWeekday, minutes: hour * 60 + minute };
+    return { weekday, isWeekday, minutes: hour * 60 + minute };
+}
+
+export function isUsOvernightSession(now: Date = new Date()): boolean {
+    const { weekday, minutes } = getLocalMarketClock(now, 'America/New_York');
+    if (weekday === 'Sun') {
+        return minutes >= 20 * 60;
+    }
+    if (weekday === 'Mon' || weekday === 'Tue' || weekday === 'Wed' || weekday === 'Thu') {
+        return minutes < 4 * 60 || minutes >= 20 * 60;
+    }
+    if (weekday === 'Fri') {
+        return minutes < 4 * 60;
+    }
+    return false;
 }
 
 export function getMarketSessionState(
@@ -43,9 +57,8 @@ export function getMarketSessionState(
     }
 
     const { isWeekday, minutes } = getLocalMarketClock(now, 'America/New_York');
-    if (!isWeekday) return 'closed';
 
-    if (minutes >= 9 * 60 + 30 && minutes <= 16 * 60 + 5) {
+    if (isWeekday && minutes >= 9 * 60 + 30 && minutes <= 16 * 60 + 5) {
         return 'open';
     }
 
@@ -53,7 +66,11 @@ export function getMarketSessionState(
         return 'closed';
     }
 
-    if ((minutes >= 4 * 60 && minutes < 9 * 60 + 30) || (minutes > 16 * 60 + 5 && minutes <= 20 * 60 + 5)) {
+    if (isWeekday && ((minutes >= 4 * 60 && minutes < 9 * 60 + 30) || (minutes > 16 * 60 + 5 && minutes <= 20 * 60 + 5))) {
+        return 'extended';
+    }
+
+    if (isUsOvernightSession(now)) {
         return 'extended';
     }
 

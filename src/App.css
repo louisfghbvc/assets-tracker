@@ -3359,6 +3359,10 @@ input:focus {
   color: #818cf8;
 }
 
+.terminal-ext-badge.overnight {
+  color: #d946ef;
+}
+
 .terminal-ext-price {
   color: #e2e8f0;
   border-radius: 4px;
@@ -3397,6 +3401,10 @@ input:focus {
 
 .ext-session-icon.post {
   color: #818cf8;
+}
+
+.ext-session-icon.overnight {
+  color: #d946ef;
 }
 
 .asset-ext-quote .ext-price {

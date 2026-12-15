@@ -199,6 +199,19 @@ describe('liveStream service', () => {
                 marketHours: 3,
             });
             expect(decodeYahooPricingData(postFrame3)?.session).toBe('post');
+
+            const overnightFrame = encodeSyntheticYahooFrame({
+                id: 'AAPL',
+                price: 332.63,
+                marketHours: 4,
+                change: -0.04,
+                changePercent: -0.012,
+            });
+            const overnightTick = decodeYahooPricingData(overnightFrame);
+            expect(overnightTick?.symbol).toBe('AAPL');
+            expect(overnightTick?.session).toBe('overnight');
+            expect(overnightTick?.price).toBeCloseTo(332.63, 2);
+            expect(overnightTick?.change).toBeCloseTo(-0.04, 3);
         });
 
         it('returns null on empty, malformed, truncated, or invalid wire-type frames', () => {

@@ -108,6 +108,25 @@ describe('WatchlistView', () => {
         expect(screen.getByTestId('watchlist-ext-NVDA')).toHaveTextContent('127.38');
         expect(screen.getByTestId('watchlist-price-BTC-USD')).toHaveTextContent('47,550.0');
 
+        // Overnight tick renders purple crescent moon (.ext-session-icon.overnight) without changing regular price
+        await act(async () => {
+            streamCallbacks?.onTick({
+                symbol: 'NVDA',
+                price: 128.45,
+                change: 0.92,
+                changePercent: 0.72,
+                timestampMs: Date.now() + 1000,
+                session: 'overnight',
+                source: 'yahoo-ws',
+            });
+            await vi.advanceTimersByTimeAsync(300);
+        });
+
+        expect(screen.getByTestId('watchlist-price-NVDA')).toHaveTextContent('127.53');
+        const nvdaExt = screen.getByTestId('watchlist-ext-NVDA');
+        expect(nvdaExt).toHaveTextContent('128.45');
+        expect(nvdaExt.querySelector('.ext-session-icon.overnight')).not.toBeNull();
+
         fireEvent.click(screen.getByTestId('watchlist-row-NVDA'));
         expect(onSelect).toHaveBeenCalledWith('NVDA');
     });
