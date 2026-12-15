@@ -23,6 +23,7 @@ export interface LiveStreamCallbacks {
 export interface LiveStreamOptions {
     WebSocketCtor?: typeof WebSocket;
     twsePollIntervalMs?: number;
+    twseRecoveryIntervalMs?: number;
     binanceFirstTickTimeoutMs?: number;
     reconnectDelaysMs?: number[];
     maxReconnectAttempts?: number;
@@ -36,7 +37,8 @@ export interface LiveStreamHandle {
 export const YAHOO_WS_URL = 'wss://streamer.finance.yahoo.com/';
 export const BINANCE_WS_BASE = 'wss://stream.binance.com:9443/ws';
 export const BINANCE_COMBINED_WS_BASE = 'wss://stream.binance.com:9443/stream?streams=';
-export const TWSE_MIS_POLL_INTERVAL_MS = 6_000;
+export const TWSE_MIS_POLL_INTERVAL_MS = 5_000;
+export const TWSE_MIS_RECOVERY_INTERVAL_MS = 15_000;
 export const RECONNECT_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
 
 const USD_STABLECOINS = new Set(['USDT', 'USDC', 'DAI', 'FDUSD', 'BUSD', 'TUSD', 'USDP']);
@@ -222,9 +224,32 @@ export function parseBinanceMiniTicker(raw: string, requestedSymbol: string): Li
     };
 }
 
-export function toTwseMisExCh(symbols: string[]): string {
+function parseFirstValidTwseQuote(raw: unknown): number {
+    if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    }
+    if (typeof raw !== 'string') return 0;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '-') return 0;
+    for (const part of trimmed.split('_')) {
+        const token = part.trim();
+        if (!token || token === '-') continue;
+        const n = Number(token);
+        if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+}
+
+export function toTwseMisExCh(symbols: string[], includeBothExchanges = false): string {
     const out: string[] = [];
     const seen = new Set<string>();
+
+    const pushChannel = (channel: string) => {
+        if (!seen.has(channel)) {
+            seen.add(channel);
+            out.push(channel);
+        }
+    };
 
     for (const rawSym of symbols) {
         const upper = rawSym.trim().toUpperCase();
@@ -232,11 +257,11 @@ export function toTwseMisExCh(symbols: string[]): string {
         const match = /^([A-Z0-9]+)\.(TW|TWO)$/.exec(upper);
         if (!match) continue;
         const [, code, suffix] = match;
-        const prefix = suffix === 'TWO' ? 'otc' : 'tse';
-        const channel = `${prefix}_${code}.tw`;
-        if (!seen.has(channel)) {
-            seen.add(channel);
-            out.push(channel);
+        const primary = suffix === 'TWO' ? 'otc' : 'tse';
+        pushChannel(`${primary}_${code}.tw`);
+        if (includeBothExchanges) {
+            const secondary = primary === 'tse' ? 'otc' : 'tse';
+            pushChannel(`${secondary}_${code}.tw`);
         }
     }
 
@@ -249,16 +274,21 @@ export function parseTwseMisResponse(data: unknown): LiveTick[] {
     if (!Array.isArray(msgArray)) return [];
 
     const ticks: LiveTick[] = [];
+    const seenCodes = new Set<string>();
     for (const entry of msgArray) {
         if (!entry || typeof entry !== 'object') continue;
         const item = entry as Record<string, unknown>;
 
-        const rawZ = typeof item.z === 'string' ? item.z.trim() : item.z;
-        if (rawZ === undefined || rawZ === null || rawZ === '' || rawZ === '-') continue;
-        const price = Number(rawZ);
-        if (!Number.isFinite(price) || price <= 0) continue;
+        const price =
+            parseFirstValidTwseQuote(item.z)
+            || parseFirstValidTwseQuote(item.b)
+            || parseFirstValidTwseQuote(item.a);
+        if (price <= 0) continue;
 
-        let code = typeof item.c === 'string' ? item.c.trim().toUpperCase() : '';
+        let code = '';
+        if (typeof item.c === 'string') code = item.c.trim().toUpperCase();
+        else if (typeof item.c === 'number' && Number.isFinite(item.c)) code = String(item.c).trim().toUpperCase();
+
         let ex = typeof item.ex === 'string' ? item.ex.trim().toLowerCase() : '';
         if ((!code || !ex) && typeof item.ch === 'string') {
             const chMatch = /^(tse|otc)_([A-Z0-9]+)\.tw$/i.exec(item.ch.trim());
@@ -267,7 +297,8 @@ export function parseTwseMisResponse(data: unknown): LiveTick[] {
                 if (!code) code = chMatch[2].toUpperCase();
             }
         }
-        if (!code) continue;
+        if (!code || seenCodes.has(code)) continue;
+        seenCodes.add(code);
 
         const symbol = `${code}.${ex === 'otc' ? 'TWO' : 'TW'}`;
         const prevClose = Number(item.y);
@@ -299,19 +330,49 @@ export function parseTwseMisResponse(data: unknown): LiveTick[] {
 }
 
 export async function fetchTwseMisQuotes(symbols: string[]): Promise<LiveTick[]> {
-    const exCh = toTwseMisExCh(symbols);
-    if (!exCh) return [];
-
-    const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exCh)}&json=1&delay=0`;
-    const response = await fetchViaProxy(url, 5000);
-    if (!response) return [];
-
-    try {
-        const json: unknown = await response.json();
-        return parseTwseMisResponse(json);
-    } catch {
-        return [];
+    const codeToRequested = new Map<string, string>();
+    const validSymbols: string[] = [];
+    for (const rawSym of symbols) {
+        const trimmed = rawSym.trim();
+        const upper = trimmed.toUpperCase();
+        if (!upper || upper.startsWith('^')) continue;
+        const match = /^([A-Z0-9]+)\.(TW|TWO)$/.exec(upper);
+        if (!match) continue;
+        const code = match[1];
+        if (!codeToRequested.has(code)) {
+            codeToRequested.set(code, trimmed);
+            validSymbols.push(trimmed);
+        }
     }
+    if (validSymbols.length === 0) return [];
+
+    const BATCH_SIZE = 20;
+    const batches: string[][] = [];
+    for (let i = 0; i < validSymbols.length; i += BATCH_SIZE) {
+        batches.push(validSymbols.slice(i, i + BATCH_SIZE));
+    }
+
+    const batchResults = await Promise.all(batches.map(async (batch) => {
+        const exCh = toTwseMisExCh(batch, true);
+        if (!exCh) return [] as LiveTick[];
+
+        const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exCh)}&json=1&delay=0&_=${Date.now()}`;
+        const response = await fetchViaProxy(url, 5000);
+        if (!response) return [] as LiveTick[];
+
+        try {
+            const json: unknown = await response.json();
+            return parseTwseMisResponse(json).map((tick) => {
+                const tickCode = tick.symbol.split('.')[0].toUpperCase();
+                const canonical = codeToRequested.get(tickCode);
+                return canonical ? { ...tick, symbol: canonical } : tick;
+            });
+        } catch {
+            return [] as LiveTick[];
+        }
+    }));
+
+    return batchResults.flat();
 }
 
 export function resolveLiveStreamSource(symbol: string): LiveStreamSource {
@@ -340,6 +401,7 @@ export function subscribeLiveQuotes(
             ? globalThis.WebSocket
             : undefined);
     const twsePollIntervalMs = options?.twsePollIntervalMs ?? TWSE_MIS_POLL_INTERVAL_MS;
+    const twseRecoveryIntervalMs = options?.twseRecoveryIntervalMs ?? TWSE_MIS_RECOVERY_INTERVAL_MS;
     const binanceFirstTickTimeoutMs = options?.binanceFirstTickTimeoutMs ?? 6_000;
     const reconnectDelaysMs = options?.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
     const maxReconnectAttempts = options?.maxReconnectAttempts ?? 4;
@@ -348,6 +410,7 @@ export function subscribeLiveQuotes(
     let connGen = 0;
     let reconnectAttempts = 0;
     let misFailures = 0;
+    let misRecoveryAttempts = 0;
     let useYahooForCrypto = false;
 
     let activeWs: WebSocket | null = null;
@@ -572,6 +635,7 @@ export function subscribeLiveQuotes(
 
             if (matched) {
                 misFailures = 0;
+                misRecoveryAttempts = 0;
                 callbacks.onStateChange('live', 'twse-mis');
                 callbacks.onTick(matched);
                 misTimer = setTimeout(() => {
@@ -583,6 +647,12 @@ export function subscribeLiveQuotes(
             misFailures += 1;
             if (misFailures >= 2) {
                 callbacks.onStateChange('fallback', 'polling');
+                if (misRecoveryAttempts < maxReconnectAttempts) {
+                    misRecoveryAttempts += 1;
+                    misTimer = setTimeout(() => {
+                        void pollOnce();
+                    }, twseRecoveryIntervalMs);
+                }
                 return;
             }
 
@@ -616,6 +686,7 @@ export function subscribeLiveQuotes(
         } else {
             reconnectAttempts = 0;
             misFailures = 0;
+            misRecoveryAttempts = 0;
             startActiveSource();
         }
     };
@@ -737,6 +808,7 @@ export function subscribeMultiLiveQuotes(
             ? globalThis.WebSocket
             : undefined);
     const twsePollIntervalMs = options?.twsePollIntervalMs ?? TWSE_MIS_POLL_INTERVAL_MS;
+    const twseRecoveryIntervalMs = options?.twseRecoveryIntervalMs ?? TWSE_MIS_RECOVERY_INTERVAL_MS;
     const binanceFirstTickTimeoutMs = options?.binanceFirstTickTimeoutMs ?? 6_000;
     const reconnectDelaysMs = options?.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
     const maxReconnectAttempts = options?.maxReconnectAttempts ?? 4;
@@ -775,6 +847,7 @@ export function subscribeMultiLiveQuotes(
 
     let twseGen = 0;
     let misFailures = 0;
+    let misRecoveryAttempts = 0;
     let misTimer: ReturnType<typeof setTimeout> | null = null;
 
     const channelStates: { yahoo: ChannelState; binance: ChannelState; twse: ChannelState } = {
@@ -1076,6 +1149,7 @@ export function subscribeMultiLiveQuotes(
 
             if (ticks.length > 0) {
                 misFailures = 0;
+                misRecoveryAttempts = 0;
                 channelStates.twse = 'live';
                 emitAggregateState();
                 for (const t of ticks) {
@@ -1091,6 +1165,12 @@ export function subscribeMultiLiveQuotes(
             if (misFailures >= 2) {
                 channelStates.twse = 'fallback';
                 emitAggregateState();
+                if (misRecoveryAttempts < maxReconnectAttempts) {
+                    misRecoveryAttempts += 1;
+                    misTimer = setTimeout(() => {
+                        void pollOnce();
+                    }, twseRecoveryIntervalMs);
+                }
                 return;
             }
 
@@ -1117,6 +1197,7 @@ export function subscribeMultiLiveQuotes(
             yahooAttempts = 0;
             binanceAttempts = 0;
             misFailures = 0;
+            misRecoveryAttempts = 0;
             lastEmittedState = null;
             lastEmittedSource = null;
             startAllChannels();

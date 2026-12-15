@@ -271,6 +271,42 @@ describe('liveStream service', () => {
             });
         });
 
+        it('falls back to best bid b or ask a when z="-", deduplicates codes, and supports dual tse|otc fetching', async () => {
+            const ticks = parseTwseMisResponse({
+                msgArray: [
+                    { c: '2330', ex: 'tse', z: '-', b: '1995.0000_1990.0000_', a: '2000.0000_', y: '2050.0000' },
+                    { c: '2330', ex: 'otc', z: '-', b: '-', a: '-', y: '2050.0000' },
+                    { c: '0050', ex: 'tse', z: '-', b: '-_-_', a: '85.2000_85.2500_', y: '87.0000' },
+                    { c: '2454', ex: 'tse', z: '-', b: '-', a: '-', y: '1400.00' },
+                ],
+            });
+
+            expect(ticks).toHaveLength(2);
+            expect(ticks[0]).toMatchObject({ symbol: '2330.TW', price: 1995, change: -55 });
+            expect(ticks[1]).toMatchObject({ symbol: '0050.TW', price: 85.2 });
+            expect(ticks[1].change).toBeCloseTo(-1.8, 5);
+
+            expect(toTwseMisExCh(['6488.TW'], true)).toBe('tse_6488.tw|otc_6488.tw');
+
+            const proxySpy = vi.spyOn(proxy, 'fetchViaProxy').mockResolvedValue(
+                new Response(
+                    JSON.stringify({
+                        msgArray: [
+                            { c: '6488', ex: 'otc', z: '-', b: '464.0000_', y: '491.0000', tlong: '1797300840000' },
+                        ],
+                    }),
+                ),
+            );
+
+            const fetched = await fetchTwseMisQuotes(['6488.TW']);
+            expect(proxySpy).toHaveBeenCalledTimes(1);
+            const calledUrl = proxySpy.mock.calls[0][0];
+            expect(decodeURIComponent(calledUrl)).toContain('tse_6488.tw|otc_6488.tw');
+            expect(calledUrl).toMatch(/&_=\d+/);
+            expect(fetched).toHaveLength(1);
+            expect(fetched[0]).toMatchObject({ symbol: '6488.TW', price: 464, source: 'twse-mis' });
+        });
+
         it('resolves optimal stream source per market', () => {
             expect(resolveLiveStreamSource('BTC-USD')).toBe('binance-ws');
             expect(resolveLiveStreamSource('2330.TW')).toBe('twse-mis');
@@ -436,6 +472,49 @@ describe('liveStream service', () => {
             await vi.advanceTimersByTimeAsync(5000);
             expect(proxySpy).toHaveBeenCalledTimes(callCount);
             expect(fetchTwseMisQuotes).toBeTypeOf('function');
+
+            handle.close();
+        });
+
+        it('auto-recovers TWSE MIS back to live after transient fallback once recovery interval elapses', async () => {
+            vi.useFakeTimers();
+            const recoveredResponse = new Response(
+                JSON.stringify({
+                    msgArray: [{ c: '2330', ex: 'tse', z: '-', b: '2005.00_', y: '2050.00', v: '1500' }],
+                }),
+            );
+            const proxySpy = vi
+                .spyOn(proxy, 'fetchViaProxy')
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(recoveredResponse)
+                .mockResolvedValue(null);
+
+            const states: Array<[LiveStreamState, LiveStreamSource]> = [];
+            const ticks: LiveTick[] = [];
+
+            const handle = subscribeLiveQuotes(
+                '2330.TW',
+                {
+                    onStateChange: (s, src) => states.push([s, src]),
+                    onTick: (tick) => ticks.push(tick),
+                },
+                { twsePollIntervalMs: 1000, twseRecoveryIntervalMs: 10_000, maxReconnectAttempts: 2 },
+            );
+
+            await vi.advanceTimersByTimeAsync(1000);
+            await vi.waitFor(() => expect(states[states.length - 1]).toEqual(['fallback', 'polling']));
+            const callsAtFallback = proxySpy.mock.calls.length;
+
+            // Does not poll during fast interval right after fallback
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(proxySpy).toHaveBeenCalledTimes(callsAtFallback);
+
+            // Recovery probe runs at twseRecoveryIntervalMs and restores live state
+            await vi.advanceTimersByTimeAsync(5000);
+            await vi.waitFor(() => expect(ticks).toHaveLength(1));
+            expect(ticks[0]).toMatchObject({ symbol: '2330.TW', price: 2005, source: 'twse-mis' });
+            expect(states[states.length - 1]).toEqual(['live', 'twse-mis']);
 
             handle.close();
         });
