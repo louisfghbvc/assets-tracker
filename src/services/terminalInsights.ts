@@ -1,0 +1,1117 @@
+import { fetchViaProxy } from './proxy';
+import { inferTerminalMarket, toChartQuerySymbol } from './terminalData';
+
+export type AssetKind = 'equity' | 'etf' | 'index' | 'crypto';
+
+export interface StockNewsItem {
+    id: string;
+    title: string;
+    link: string;
+    publisher: string;
+    publishedAt: number;
+    summary?: string;
+    relatedTickers?: string[];
+    source: 'yahoo-search' | 'yahoo-rss' | 'google-rss';
+}
+
+export interface FinancialPeriodPoint {
+    asOfDate: string;
+    label: string;
+    revenue: number | null;
+    netIncome: number | null;
+    netMarginPct: number | null;
+    currency: string;
+}
+
+export interface StockOverviewData {
+    symbol: string;
+    assetKind: AssetKind;
+    exchangeLabel: string;
+    currency: string;
+    sector?: string;
+    industry?: string;
+    // 10 Key Statistics
+    volume: number | null;
+    avgVolume30d: number | null;
+    marketCap: number | null;
+    dividendYieldPct: number | null;
+    peTtm: number | null;
+    basicEpsTtm: number | null;
+    netIncomeFy: number | null;
+    revenueFy: number | null;
+    sharesOutstanding: number | null;
+    beta1y: number | null;
+    // Extended / More Financials
+    fiftyTwoWeekHigh: number | null;
+    fiftyTwoWeekLow: number | null;
+    currentPrice: number | null;
+    grossProfitFy: number | null;
+    grossMarginPct: number | null;
+    operatingIncomeFy: number | null;
+    operatingMarginPct: number | null;
+    freeCashFlowFy: number | null;
+    annualCashDividendsPaid: number | null;
+    trailingDividendPerShare: number | null;
+    pbRatio: number | null;
+    fiscalYearEnd?: string;
+    // Earnings charts
+    annualEarnings: FinancialPeriodPoint[];
+    quarterlyEarnings: FinancialPeriodPoint[];
+    fetchedAt: number;
+}
+
+export interface FundamentalsParsedResult {
+    currency: string;
+    revenueFy: number | null;
+    netIncomeFy: number | null;
+    grossProfitFy: number | null;
+    operatingIncomeFy: number | null;
+    freeCashFlowFy: number | null;
+    annualCashDividendsPaid: number | null;
+    trailingRevenue: number | null;
+    trailingNetIncome: number | null;
+    trailingCashDividendsPaid: number | null;
+    sharesOutstanding: number | null;
+    annualPeRatio: number | null;
+    fiscalYearEnd?: string;
+    annualEarnings: FinancialPeriodPoint[];
+    quarterlyEarnings: FinancialPeriodPoint[];
+}
+
+export const OVERVIEW_CACHE_TTL_MS = 30 * 60_000;
+export const NEWS_CACHE_TTL_MS = 5 * 60_000;
+export const BENCHMARK_CACHE_TTL_MS = 30 * 60_000;
+export const TWSE_BWIBBU_CACHE_TTL_MS = 30 * 60_000;
+const REQUEST_TIMEOUT_MS = 6_000;
+
+interface CacheEntry<T> {
+    value: T;
+    expiresAt: number;
+}
+
+const overviewCache = new Map<string, CacheEntry<StockOverviewData>>();
+const newsCache = new Map<string, CacheEntry<StockNewsItem[]>>();
+const benchmarkCache = new Map<string, CacheEntry<Array<{ date: string; close: number }>>>();
+let twseValuationCache: CacheEntry<Map<string, { pe: number | null; dividendYield: number | null; pb: number | null }>> | null = null;
+
+export function clearTerminalInsightsCache(): void {
+    overviewCache.clear();
+    newsCache.clear();
+    benchmarkCache.clear();
+    twseValuationCache = null;
+}
+
+function finiteOrNull(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function positiveOrNull(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function parseNumericString(raw: unknown): number | null {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.replace(/,/g, '').trim();
+    if (!cleaned) return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+}
+
+export function classifyAssetKind(symbol: string, quoteType?: string): AssetKind {
+    const sym = (symbol || '').trim().toUpperCase();
+    const qt = (quoteType || '').trim().toUpperCase();
+    if (sym.endsWith('-USD') || sym.endsWith('-USDT') || qt === 'CRYPTOCURRENCY') {
+        return 'crypto';
+    }
+    if (sym.startsWith('^') || qt === 'INDEX') {
+        return 'index';
+    }
+    if (qt === 'ETF' || qt === 'MUTUALFUND' || /^00\d{2,4}[A-Z]?\.TWO?$/.test(sym)) {
+        return 'etf';
+    }
+    return 'equity';
+}
+
+export function computeAvgVolume30D(volumes: Array<number | null | undefined>): number | null {
+    if (!Array.isArray(volumes) || volumes.length === 0) return null;
+    const valid = volumes.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    if (valid.length === 0) return null;
+    const window = valid.slice(-30);
+    const sum = window.reduce((acc, v) => acc + v, 0);
+    const avg = sum / window.length;
+    return Number.isFinite(avg) && avg > 0 ? avg : null;
+}
+
+export function computeBeta1Y(
+    assetSeries: Array<{ date: string; close: number }>,
+    benchmarkSeries: Array<{ date: string; close: number }>,
+): number | null {
+    if (!Array.isArray(assetSeries) || !Array.isArray(benchmarkSeries)) return null;
+    if (assetSeries.length < 21 || benchmarkSeries.length < 21) return null;
+
+    const benchMap = new Map<string, number>();
+    for (const point of benchmarkSeries) {
+        if (point?.date && typeof point.close === 'number' && Number.isFinite(point.close) && point.close > 0) {
+            benchMap.set(point.date, point.close);
+        }
+    }
+
+    const aligned: Array<{ assetClose: number; benchClose: number }> = [];
+    const seenDates = new Set<string>();
+    const sortedAsset = [...assetSeries]
+        .filter((p) => p?.date && typeof p.close === 'number' && Number.isFinite(p.close) && p.close > 0)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+    for (const point of sortedAsset) {
+        if (seenDates.has(point.date)) continue;
+        const benchClose = benchMap.get(point.date);
+        if (benchClose !== undefined) {
+            seenDates.add(point.date);
+            aligned.push({ assetClose: point.close, benchClose });
+        }
+    }
+
+    const returnsAsset: number[] = [];
+    const returnsBench: number[] = [];
+    for (let i = 1; i < aligned.length; i++) {
+        const prevA = aligned[i - 1].assetClose;
+        const currA = aligned[i].assetClose;
+        const prevB = aligned[i - 1].benchClose;
+        const currB = aligned[i].benchClose;
+        const rA = (currA - prevA) / prevA;
+        const rB = (currB - prevB) / prevB;
+        if (Number.isFinite(rA) && Number.isFinite(rB)) {
+            returnsAsset.push(rA);
+            returnsBench.push(rB);
+        }
+    }
+
+    const n = returnsAsset.length;
+    if (n < 20) return null;
+
+    const meanA = returnsAsset.reduce((s, r) => s + r, 0) / n;
+    const meanB = returnsBench.reduce((s, r) => s + r, 0) / n;
+
+    let cov = 0;
+    let varB = 0;
+    for (let i = 0; i < n; i++) {
+        const dA = returnsAsset[i] - meanA;
+        const dB = returnsBench[i] - meanB;
+        cov += dA * dB;
+        varB += dB * dB;
+    }
+
+    if (!Number.isFinite(varB) || varB <= 1e-12) return null;
+    const beta = cov / varB;
+    return Number.isFinite(beta) ? beta : null;
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    rsquo: '’',
+    lsquo: '‘',
+    rdquo: '”',
+    ldquo: '“',
+    ndash: '–',
+    mdash: '—',
+    hellip: '…',
+};
+
+export function decodeHtmlEntities(text: string): string {
+    if (!text) return '';
+    return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, entity: string) => {
+        if (entity.startsWith('#x') || entity.startsWith('#X')) {
+            const code = parseInt(entity.slice(2), 16);
+            return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full;
+        }
+        if (entity.startsWith('#')) {
+            const code = parseInt(entity.slice(1), 10);
+            return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full;
+        }
+        return NAMED_HTML_ENTITIES[entity] ?? full;
+    });
+}
+
+function unwrapCdata(raw: string): string {
+    const trimmed = raw.trim();
+    const match = trimmed.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/i);
+    return match ? match[1].trim() : trimmed;
+}
+
+function extractXmlTag(block: string, tagName: string): { value: string; attrs: string } | null {
+    const regex = new RegExp(`<${tagName}(\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+    const match = block.match(regex);
+    if (!match) return null;
+    return {
+        attrs: match[1] || '',
+        value: unwrapCdata(match[2] || ''),
+    };
+}
+
+function cleanPlainText(raw: string): string {
+    if (!raw) return '';
+    // Decode once first in case tags are HTML-escaped (e.g. Google News RSS description)
+    const unescaped = decodeHtmlEntities(raw);
+    const noTags = unescaped.replace(/<[^>]+>/g, ' ');
+    return decodeHtmlEntities(noTags).replace(/\s+/g, ' ').trim();
+}
+
+function isSafeHttpUrl(url: string): boolean {
+    return /^https?:\/\//i.test(url.trim());
+}
+
+export function parseRssNewsXml(xml: string, source: 'yahoo-rss' | 'google-rss'): StockNewsItem[] {
+    if (!xml || typeof xml !== 'string') return [];
+    if (/<title>\s*Sorry\.\.\.\s*<\/title>/i.test(xml) || !/<item[\s>]/i.test(xml)) {
+        return [];
+    }
+
+    const items: StockNewsItem[] = [];
+    const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+    let match: RegExpExecArray | null;
+
+    while ((match = itemRegex.exec(xml)) !== null) {
+        const block = match[1];
+        const titleTag = extractXmlTag(block, 'title');
+        const linkTag = extractXmlTag(block, 'link');
+        if (!titleTag || !linkTag) continue;
+
+        const rawLink = decodeHtmlEntities(linkTag.value).trim();
+        if (!isSafeHttpUrl(rawLink)) continue;
+
+        const sourceTag = extractXmlTag(block, 'source');
+        let publisher = sourceTag ? cleanPlainText(sourceTag.value) : '';
+        let title = cleanPlainText(titleTag.value);
+        if (!title) continue;
+
+        if (source === 'google-rss' && publisher && title.endsWith(` - ${publisher}`)) {
+            title = title.slice(0, -(` - ${publisher}`.length)).trim();
+        }
+        if (!publisher) {
+            publisher = source === 'yahoo-rss' ? 'Yahoo Finance' : 'Google News';
+        }
+
+        const pubDateTag = extractXmlTag(block, 'pubDate');
+        const parsedTime = pubDateTag ? Date.parse(pubDateTag.value) : NaN;
+        const publishedAt = Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0;
+
+        const descTag = extractXmlTag(block, 'description');
+        let summary: string | undefined;
+        if (descTag && source !== 'google-rss') {
+            const plainDesc = cleanPlainText(descTag.value);
+            if (plainDesc && plainDesc !== title) {
+                summary = plainDesc.length > 200 ? `${plainDesc.slice(0, 197)}...` : plainDesc;
+            }
+        }
+
+        const guidTag = extractXmlTag(block, 'guid');
+        const id = guidTag?.value ? `${source}:${guidTag.value}` : `${source}:${rawLink}`;
+
+        items.push({
+            id,
+            title,
+            link: rawLink,
+            publisher,
+            publishedAt,
+            ...(summary ? { summary } : {}),
+            source,
+        });
+    }
+
+    return items;
+}
+
+export function parseYahooSearchNews(json: any): StockNewsItem[] {
+    const rawList = json?.news;
+    if (!Array.isArray(rawList)) return [];
+
+    const out: StockNewsItem[] = [];
+    for (const raw of rawList) {
+        if (!raw || typeof raw !== 'object') continue;
+        const title = cleanPlainText(typeof raw.title === 'string' ? raw.title : '');
+        const link = typeof raw.link === 'string' ? raw.link.trim() : '';
+        if (!title || !isSafeHttpUrl(link)) continue;
+
+        const rawTs = typeof raw.providerPublishTime === 'number' && Number.isFinite(raw.providerPublishTime)
+            ? raw.providerPublishTime
+            : 0;
+        const publishedAt = rawTs > 0 ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : 0;
+        const publisher = cleanPlainText(typeof raw.publisher === 'string' ? raw.publisher : '') || 'Yahoo Finance';
+        const relatedTickers = Array.isArray(raw.relatedTickers)
+            ? raw.relatedTickers.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 5)
+            : undefined;
+
+        out.push({
+            id: typeof raw.uuid === 'string' && raw.uuid ? `yahoo-search:${raw.uuid}` : `yahoo-search:${link}`,
+            title,
+            link,
+            publisher,
+            publishedAt,
+            ...(relatedTickers && relatedTickers.length > 0 ? { relatedTickers } : {}),
+            source: 'yahoo-search',
+        });
+    }
+
+    return out;
+}
+
+function normalizeUrlKey(rawLink: string): string {
+    try {
+        const u = new URL(rawLink);
+        const searchParams = new URLSearchParams(u.search);
+        for (const key of Array.from(searchParams.keys())) {
+            if (key.startsWith('utm_') || key === '.tsrc' || key === 'guccounter') {
+                searchParams.delete(key);
+            }
+        }
+        const qs = searchParams.toString();
+        const pathname = u.pathname.replace(/\/+$/, '');
+        return `${u.hostname.toLowerCase()}${pathname}${qs ? `?${qs}` : ''}`;
+    } catch {
+        return rawLink.trim().toLowerCase();
+    }
+}
+
+function normalizeTitleKey(title: string): string {
+    return title
+        .toLowerCase()
+        .replace(/[\s\-_:：,，.。!！?？'"`「」『』()（）[\]]+/g, '');
+}
+
+function richnessScore(item: StockNewsItem): number {
+    let score = 0;
+    if (item.source === 'yahoo-search') score += 4;
+    else if (item.source === 'yahoo-rss') score += 3;
+    else score += 1;
+    if (item.relatedTickers?.length) score += 2;
+    if (item.summary) score += 1;
+    if (item.publishedAt > 0) score += 1;
+    return score;
+}
+
+export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockNewsItem[] {
+    if (!Array.isArray(items) || items.length === 0) return [];
+
+    const accepted: StockNewsItem[] = [];
+    const seenUrl = new Map<string, number>();
+    const seenTitle = new Map<string, number>();
+
+    for (const item of items) {
+        if (!item?.title || !item?.link || !isSafeHttpUrl(item.link)) continue;
+        const urlKey = normalizeUrlKey(item.link);
+        const titleKey = normalizeTitleKey(item.title);
+        const existingIdx = seenUrl.get(urlKey) ?? (titleKey ? seenTitle.get(titleKey) : undefined);
+
+        if (existingIdx !== undefined) {
+            const existing = accepted[existingIdx];
+            if (richnessScore(item) > richnessScore(existing)) {
+                accepted[existingIdx] = {
+                    ...item,
+                    publishedAt: Math.max(item.publishedAt, existing.publishedAt),
+                    ...(item.relatedTickers || existing.relatedTickers
+                        ? { relatedTickers: item.relatedTickers ?? existing.relatedTickers }
+                        : {}),
+                    ...(item.summary || existing.summary
+                        ? { summary: item.summary ?? existing.summary }
+                        : {}),
+                };
+            }
+            continue;
+        }
+
+        const idx = accepted.length;
+        accepted.push(item);
+        seenUrl.set(urlKey, idx);
+        if (titleKey) seenTitle.set(titleKey, idx);
+    }
+
+    return accepted
+        .sort((a, b) => b.publishedAt - a.publishedAt)
+        .slice(0, maxItems);
+}
+
+interface RawSeriesEntry {
+    asOfDate: string;
+    raw: number;
+    currency: string;
+}
+
+function extractSeriesEntries(resultArr: any[], fieldKey: string): RawSeriesEntry[] {
+    const item = resultArr.find((r) => r?.meta?.type?.[0] === fieldKey);
+    const list = item?.[fieldKey];
+    if (!Array.isArray(list)) return [];
+
+    const byDate = new Map<string, RawSeriesEntry>();
+    for (const entry of list) {
+        if (!entry || typeof entry.asOfDate !== 'string') continue;
+        const raw = entry?.reportedValue?.raw;
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+        const currency = typeof entry.currencyCode === 'string' && entry.currencyCode.trim()
+            ? entry.currencyCode.trim().toUpperCase()
+            : '';
+        byDate.set(entry.asOfDate, {
+            asOfDate: entry.asOfDate,
+            raw,
+            currency,
+        });
+    }
+
+    return Array.from(byDate.values()).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
+}
+
+function formatQuarterlyLabel(asOfDate: string): string {
+    const parts = asOfDate.split('-');
+    if (parts.length < 2) return asOfDate;
+    const yearShort = parts[0].slice(-2);
+    const month = Number(parts[1]);
+    const quarter = Number.isFinite(month) && month >= 1 && month <= 12
+        ? Math.ceil(month / 3)
+        : null;
+    return quarter ? `'${yearShort} Q${quarter}` : asOfDate;
+}
+
+function buildEarningsSeries(
+    revs: RawSeriesEntry[],
+    nets: RawSeriesEntry[],
+    mode: 'annual' | 'quarterly',
+    maxCount: number,
+    fallbackCurrency: string,
+): FinancialPeriodPoint[] {
+    const revMap = new Map<string, RawSeriesEntry>();
+    const netMap = new Map<string, RawSeriesEntry>();
+    const dates = new Set<string>();
+
+    for (const r of revs) {
+        revMap.set(r.asOfDate, r);
+        dates.add(r.asOfDate);
+    }
+    for (const n of nets) {
+        netMap.set(n.asOfDate, n);
+        dates.add(n.asOfDate);
+    }
+
+    const sortedDates = Array.from(dates).sort((a, b) => a.localeCompare(b)).slice(-maxCount);
+    return sortedDates.map((asOfDate) => {
+        const revEntry = revMap.get(asOfDate);
+        const netEntry = netMap.get(asOfDate);
+        const revenue = revEntry ? revEntry.raw : null;
+        const netIncome = netEntry ? netEntry.raw : null;
+        const netMarginPct =
+            revenue !== null && revenue > 0 && netIncome !== null && Number.isFinite((netIncome / revenue) * 100)
+                ? (netIncome / revenue) * 100
+                : null;
+        const currency = revEntry?.currency || netEntry?.currency || fallbackCurrency;
+        const label = mode === 'annual' ? asOfDate.slice(0, 4) : formatQuarterlyLabel(asOfDate);
+        return {
+            asOfDate,
+            label,
+            revenue,
+            netIncome,
+            netMarginPct,
+            currency,
+        };
+    });
+}
+
+export function parseFundamentalsTimeseries(json: any, fallbackCurrency = 'USD'): FundamentalsParsedResult {
+    const resultArr = Array.isArray(json?.timeseries?.result) ? json.timeseries.result : [];
+
+    const annualRev = extractSeriesEntries(resultArr, 'annualOperatingRevenue');
+    const annualRevAlt = annualRev.length > 0 ? annualRev : extractSeriesEntries(resultArr, 'annualTotalRevenue');
+    const quarterlyRev = extractSeriesEntries(resultArr, 'quarterlyOperatingRevenue');
+    const quarterlyRevAlt = quarterlyRev.length > 0 ? quarterlyRev : extractSeriesEntries(resultArr, 'quarterlyTotalRevenue');
+
+    const annualNet = extractSeriesEntries(resultArr, 'annualNetIncome');
+    const quarterlyNet = extractSeriesEntries(resultArr, 'quarterlyNetIncome');
+    const annualGross = extractSeriesEntries(resultArr, 'annualGrossProfit');
+    const annualOp = extractSeriesEntries(resultArr, 'annualOperatingIncome');
+    const annualFcf = extractSeriesEntries(resultArr, 'annualFreeCashFlow');
+    const annualDiv = extractSeriesEntries(resultArr, 'annualCashDividendsPaid');
+    const annualPe = extractSeriesEntries(resultArr, 'annualPeRatio');
+
+    const trailingRev = extractSeriesEntries(resultArr, 'trailingOperatingRevenue');
+    const trailingNet = extractSeriesEntries(resultArr, 'trailingNetIncome');
+    const trailingDiv = extractSeriesEntries(resultArr, 'trailingCashDividendsPaid');
+
+    const qShares = extractSeriesEntries(resultArr, 'quarterlyOrdinarySharesNumber');
+    const aShares = extractSeriesEntries(resultArr, 'annualOrdinarySharesNumber');
+
+    const latestOf = (arr: RawSeriesEntry[]): RawSeriesEntry | null => (arr.length > 0 ? arr[arr.length - 1] : null);
+
+    const detectedCurrency =
+        latestOf(annualRevAlt)?.currency
+        || latestOf(quarterlyRevAlt)?.currency
+        || latestOf(annualNet)?.currency
+        || fallbackCurrency;
+
+    const latestShares = positiveOrNull(latestOf(qShares)?.raw) ?? positiveOrNull(latestOf(aShares)?.raw);
+    const latestAnnualDiv = latestOf(annualDiv);
+    const latestTrailingDiv = latestOf(trailingDiv);
+    const latestAnnualRev = latestOf(annualRevAlt);
+    const latestAnnualNet = latestOf(annualNet);
+
+    return {
+        currency: detectedCurrency || fallbackCurrency,
+        revenueFy: finiteOrNull(latestAnnualRev?.raw),
+        netIncomeFy: finiteOrNull(latestAnnualNet?.raw),
+        grossProfitFy: finiteOrNull(latestOf(annualGross)?.raw),
+        operatingIncomeFy: finiteOrNull(latestOf(annualOp)?.raw),
+        freeCashFlowFy: finiteOrNull(latestOf(annualFcf)?.raw),
+        annualCashDividendsPaid: latestAnnualDiv ? Math.abs(latestAnnualDiv.raw) : null,
+        trailingRevenue: finiteOrNull(latestOf(trailingRev)?.raw),
+        trailingNetIncome: finiteOrNull(latestOf(trailingNet)?.raw),
+        trailingCashDividendsPaid: latestTrailingDiv ? Math.abs(latestTrailingDiv.raw) : null,
+        sharesOutstanding: latestShares,
+        annualPeRatio: positiveOrNull(latestOf(annualPe)?.raw),
+        fiscalYearEnd: latestAnnualRev?.asOfDate ?? latestAnnualNet?.asOfDate,
+        annualEarnings: buildEarningsSeries(annualRevAlt, annualNet, 'annual', 4, detectedCurrency || fallbackCurrency),
+        quarterlyEarnings: buildEarningsSeries(quarterlyRevAlt, quarterlyNet, 'quarterly', 5, detectedCurrency || fallbackCurrency),
+    };
+}
+
+export function formatCompactMetric(value: number | null | undefined, currency?: string): string {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+    const sign = value < 0 ? '−' : '';
+    const abs = Math.abs(value);
+
+    let formatted: string;
+    if (abs >= 1e12) formatted = `${(abs / 1e12).toFixed(2)}T`;
+    else if (abs >= 1e9) formatted = `${(abs / 1e9).toFixed(2)}B`;
+    else if (abs >= 1e6) formatted = `${(abs / 1e6).toFixed(2)}M`;
+    else if (abs >= 1e3) formatted = `${(abs / 1e3).toFixed(2)}K`;
+    else formatted = abs >= 10 ? abs.toFixed(2) : abs.toFixed(2);
+
+    const cur = currency?.trim();
+    return cur ? `${sign}${formatted} ${cur}` : `${sign}${formatted}`;
+}
+
+export function formatRelativeNewsTime(timestampMs: number, language: 'zh' | 'en', nowMs = Date.now()): string {
+    if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+    const diffMs = Math.max(0, nowMs - timestampMs);
+    const diffMin = Math.floor(diffMs / 60_000);
+    if (diffMin < 1) return language === 'zh' ? '剛剛' : 'Just now';
+    if (diffMin < 60) return language === 'zh' ? `${diffMin} 分鐘前` : `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return language === 'zh' ? `${diffHr} 小時前` : `${diffHr}h ago`;
+    const diffDays = Math.floor(diffHr / 24);
+    if (diffDays <= 7) return language === 'zh' ? `${diffDays} 天前` : `${diffDays}d ago`;
+    const d = new Date(timestampMs);
+    const month = d.getMonth() + 1;
+    const day = d.getDate();
+    return language === 'zh' ? `${month}月${day}日` : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatBannerNewsTimestamp(timestampMs: number, language: 'zh' | 'en'): string {
+    if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+    const d = new Date(timestampMs);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    if (language === 'zh') {
+        return `${hh}:${mm} · ${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `${hh}:${mm} · ${dateStr}`;
+}
+
+const FALLBACK_PROXIES = [
+    'https://api.codetabs.com/v1/proxy?quest=',
+    'https://api.allorigins.win/raw?url=',
+];
+
+async function fetchWithAbortTimeout(url: string, timeoutMs: number): Promise<Response | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        return res;
+    } catch {
+        clearTimeout(timer);
+        return null;
+    }
+}
+
+async function fetchTextViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<string | null> {
+    try {
+        const res = await fetchViaProxy(url, timeoutMs);
+        if (res && res.ok) {
+            return await res.text();
+        }
+    } catch {
+        // Fall back to public proxies when Cloudflare Worker is unconfigured or unavailable
+    }
+
+    const proxyTimeoutMs = Math.min(timeoutMs, 3500);
+    for (const prefix of FALLBACK_PROXIES) {
+        const fullUrl = `${prefix}${encodeURIComponent(url)}`;
+        const res = await fetchWithAbortTimeout(fullUrl, proxyTimeoutMs);
+        if (!res || !res.ok) continue;
+        try {
+            const text = await res.text();
+            if (!text || text.includes('Too many requests') || text.includes('rate limit')) {
+                continue;
+            }
+            return text;
+        } catch {
+            continue;
+        }
+    }
+
+    return null;
+}
+
+async function fetchJsonViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any | null> {
+    const text = await fetchTextViaProxy(url, timeoutMs);
+    if (!text) return null;
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+
+const EXCHANGE_DISPLAY_MAP: Record<string, string> = {
+    NMS: 'NASDAQ',
+    NGM: 'NASDAQ',
+    NCM: 'NASDAQ',
+    NYQ: 'NYSE',
+    ASE: 'AMEX',
+    PCX: 'NYSE Arca',
+    BTS: 'CBOE',
+    TAI: 'TWSE',
+    TWO: 'TPEx',
+    CCC: 'Crypto',
+    SNP: 'S&P Index',
+    DJI: 'Dow Jones',
+};
+
+function resolveExchangeLabel(symbol: string, exchDisp?: string, metaExchangeName?: string): string {
+    const trimmed = exchDisp?.trim();
+    if (trimmed && !EXCHANGE_DISPLAY_MAP[trimmed]) {
+        return trimmed;
+    }
+    if (trimmed && EXCHANGE_DISPLAY_MAP[trimmed]) {
+        return EXCHANGE_DISPLAY_MAP[trimmed];
+    }
+    if (metaExchangeName && EXCHANGE_DISPLAY_MAP[metaExchangeName]) {
+        return EXCHANGE_DISPLAY_MAP[metaExchangeName];
+    }
+    if (metaExchangeName?.trim()) return metaExchangeName.trim();
+    const market = inferTerminalMarket(symbol);
+    if (market === 'TW') return symbol.endsWith('.TWO') ? 'TPEx' : 'TWSE';
+    if (market === 'Crypto') return 'Crypto';
+    if (market === 'Index') return 'Index';
+    return 'US';
+}
+
+function extractChartSeries(chartJson: any): {
+    meta: any;
+    series: Array<{ date: string; close: number }>;
+    volumes: number[];
+    high52w: number | null;
+    low52w: number | null;
+    trailingDividendPerShare: number | null;
+} | null {
+    const result = chartJson?.chart?.result?.[0];
+    if (!result) return null;
+    const meta = result.meta || {};
+    const tsList = Array.isArray(result.timestamp) ? result.timestamp : [];
+    const q = result.indicators?.quote?.[0] || {};
+    const closes = Array.isArray(q.close) ? q.close : [];
+    const highs = Array.isArray(q.high) ? q.high : [];
+    const lows = Array.isArray(q.low) ? q.low : [];
+    const vols = Array.isArray(q.volume) ? q.volume : [];
+
+    const series: Array<{ date: string; close: number }> = [];
+    const volumes: number[] = [];
+    let derivedHigh: number | null = null;
+    let derivedLow: number | null = null;
+
+    for (let i = 0; i < tsList.length; i++) {
+        const ts = tsList[i];
+        const c = closes[i];
+        const h = highs[i];
+        const l = lows[i];
+        const v = vols[i];
+
+        if (typeof ts === 'number' && Number.isFinite(ts) && typeof c === 'number' && Number.isFinite(c) && c > 0) {
+            const date = new Date(ts * 1000).toISOString().slice(0, 10);
+            series.push({ date, close: c });
+        }
+        if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
+            derivedHigh = derivedHigh === null ? h : Math.max(derivedHigh, h);
+        }
+        if (typeof l === 'number' && Number.isFinite(l) && l > 0) {
+            derivedLow = derivedLow === null ? l : Math.min(derivedLow, l);
+        }
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            volumes.push(v);
+        }
+    }
+
+    let trailingDividendPerShare: number | null = null;
+    const rawDivs = result.events?.dividends;
+    if (rawDivs && typeof rawDivs === 'object') {
+        const divSum = Object.values(rawDivs).reduce<number>((sum, item: any) => {
+            const amt = item?.amount;
+            return typeof amt === 'number' && Number.isFinite(amt) && amt > 0 ? sum + amt : sum;
+        }, 0);
+        if (divSum > 0) trailingDividendPerShare = divSum;
+    }
+
+    return {
+        meta,
+        series,
+        volumes,
+        high52w: positiveOrNull(meta.fiftyTwoWeekHigh) ?? derivedHigh,
+        low52w: positiveOrNull(meta.fiftyTwoWeekLow) ?? derivedLow,
+        trailingDividendPerShare,
+    };
+}
+
+async function fetchBenchmarkSeries(benchmarkSym: string, forceRefresh = false): Promise<Array<{ date: string; close: number }>> {
+    const cached = benchmarkCache.get(benchmarkSym);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(benchmarkSym)}?interval=1d&range=1y`;
+    const json = await fetchJsonViaProxy(url);
+    const parsed = extractChartSeries(json);
+    const series = parsed?.series ?? [];
+    if (series.length >= 20) {
+        benchmarkCache.set(benchmarkSym, {
+            value: series,
+            expiresAt: Date.now() + BENCHMARK_CACHE_TTL_MS,
+        });
+    }
+    return series;
+}
+
+async function fetchTwseValuationMap(forceRefresh = false): Promise<Map<string, { pe: number | null; dividendYield: number | null; pb: number | null }>> {
+    if (!forceRefresh && twseValuationCache && twseValuationCache.expiresAt > Date.now()) {
+        return twseValuationCache.value;
+    }
+    const map = new Map<string, { pe: number | null; dividendYield: number | null; pb: number | null }>();
+    const json = await fetchJsonViaProxy('https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL');
+    if (Array.isArray(json)) {
+        for (const row of json) {
+            const code = typeof row?.Code === 'string' ? row.Code.trim().toUpperCase() : '';
+            if (!code) continue;
+            map.set(code, {
+                pe: positiveOrNull(parseNumericString(row.PEratio)),
+                dividendYield: finiteOrNull(parseNumericString(row.DividendYield)),
+                pb: positiveOrNull(parseNumericString(row.PBratio)),
+            });
+        }
+        if (map.size > 0) {
+            twseValuationCache = {
+                value: map,
+                expiresAt: Date.now() + TWSE_BWIBBU_CACHE_TTL_MS,
+            };
+        }
+    }
+    return map;
+}
+
+export async function fetchStockNews(
+    rawSymbol: string,
+    options?: {
+        language?: 'zh' | 'en';
+        displayName?: string;
+        forceRefresh?: boolean;
+    },
+): Promise<StockNewsItem[]> {
+    const sym = toChartQuerySymbol(rawSymbol);
+    if (!sym) return [];
+    const language = options?.language ?? 'zh';
+    const forceRefresh = options?.forceRefresh ?? false;
+    const cacheKey = `${sym}:${language}`;
+
+    const cached = newsCache.get(cacheKey);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+
+    const encSym = encodeURIComponent(sym);
+    const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
+    const regionParam = language === 'zh' ? 'TW' : 'US';
+
+    const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=15&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
+    const rssUrl = `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encSym}&region=${regionParam}&lang=${langParam}`;
+
+    const [searchRes, rssRes] = await Promise.allSettled([
+        fetchJsonViaProxy(searchUrl),
+        fetchTextViaProxy(rssUrl),
+    ]);
+
+    let networkSucceeded = false;
+    const collected: StockNewsItem[] = [];
+
+    if (searchRes.status === 'fulfilled' && searchRes.value) {
+        networkSucceeded = true;
+        collected.push(...parseYahooSearchNews(searchRes.value));
+    }
+    if (rssRes.status === 'fulfilled' && rssRes.value !== null) {
+        networkSucceeded = true;
+        collected.push(...parseRssNewsXml(rssRes.value, 'yahoo-rss'));
+    }
+
+    let combined = dedupeAndSortNews(collected, 20);
+
+    // Supplement with Google News RSS and English Yahoo Search if local results are sparse
+    if (combined.length < 5) {
+        const bareCode = sym.replace(/\.(TW|TWO)$/, '').replace(/-(USD|USDT)$/, '');
+        const cleanDisplayName = options?.displayName && options.displayName !== sym
+            ? options.displayName.replace(/\([^)]*\)/g, '').trim()
+            : '';
+        const googleQuery = sym.endsWith('.TW') || sym.endsWith('.TWO')
+            ? [cleanDisplayName, bareCode].filter(Boolean).join(' ')
+            : [bareCode, cleanDisplayName].filter(Boolean).join(' ');
+        const hl = language === 'zh' ? 'zh-TW' : 'en-US';
+        const gl = language === 'zh' ? 'TW' : 'US';
+        const ceid = language === 'zh' ? 'TW:zh-Hant' : 'US:en';
+        const googleUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(googleQuery || sym)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
+
+        const extraPromises: Array<Promise<StockNewsItem[]>> = [
+            fetchTextViaProxy(googleUrl).then((xml) => {
+                if (xml !== null) networkSucceeded = true;
+                return xml ? parseRssNewsXml(xml, 'google-rss') : [];
+            }),
+        ];
+
+        if (language === 'zh' && combined.length < 3) {
+            const enSearchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=12&quotesCount=0&lang=en-US&region=US&enableFuzzyQuery=false`;
+            extraPromises.push(
+                fetchJsonViaProxy(enSearchUrl).then((json) => {
+                    if (json) networkSucceeded = true;
+                    return json ? parseYahooSearchNews(json) : [];
+                }),
+            );
+        }
+
+        const extraResults = await Promise.allSettled(extraPromises);
+        for (const r of extraResults) {
+            if (r.status === 'fulfilled' && r.value.length > 0) {
+                collected.push(...r.value);
+            }
+        }
+        combined = dedupeAndSortNews(collected, 20);
+    }
+
+    if (!networkSucceeded && combined.length === 0) {
+        throw new Error('Unable to load news feeds');
+    }
+
+    newsCache.set(cacheKey, {
+        value: combined,
+        expiresAt: Date.now() + NEWS_CACHE_TTL_MS,
+    });
+    return combined;
+}
+
+export async function fetchStockOverview(
+    rawSymbol: string,
+    options?: {
+        language?: 'zh' | 'en';
+        currentPrice?: number | null;
+        forceRefresh?: boolean;
+    },
+): Promise<StockOverviewData> {
+    const sym = toChartQuerySymbol(rawSymbol);
+    if (!sym) throw new Error('Symbol is required');
+
+    const language = options?.language ?? 'zh';
+    const forceRefresh = options?.forceRefresh ?? false;
+    const cacheKey = `${sym}:${language}`;
+
+    const cached = overviewCache.get(cacheKey);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+
+    const encSym = encodeURIComponent(sym);
+    const market = inferTerminalMarket(sym);
+    const preliminaryKind = classifyAssetKind(sym);
+    const benchmarkSym = market === 'Crypto'
+        ? null
+        : market === 'TW'
+            ? '^TWII'
+            : '^GSPC';
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const period1 = nowSec - 5 * 365 * 86400;
+    const period2 = nowSec + 30 * 86400;
+
+    const tsTypes = [
+        'annualOperatingRevenue',
+        'quarterlyOperatingRevenue',
+        'trailingOperatingRevenue',
+        'annualNetIncome',
+        'quarterlyNetIncome',
+        'trailingNetIncome',
+        'annualGrossProfit',
+        'quarterlyGrossProfit',
+        'annualOperatingIncome',
+        'quarterlyOperatingIncome',
+        'annualFreeCashFlow',
+        'annualOrdinarySharesNumber',
+        'quarterlyOrdinarySharesNumber',
+        'annualCashDividendsPaid',
+        'trailingCashDividendsPaid',
+        'annualPeRatio',
+    ].join(',');
+
+    const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
+    const regionParam = language === 'zh' ? 'TW' : 'US';
+
+    const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${encSym}?interval=1d&range=1y&events=div`;
+    const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=0&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
+    const timeseriesUrl = `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encSym}?symbol=${encSym}&type=${tsTypes}&period1=${period1}&period2=${period2}`;
+
+    const shouldFetchFundamentals = preliminaryKind === 'equity' || preliminaryKind === 'etf';
+    const shouldFetchBenchmark = Boolean(benchmarkSym && sym !== benchmarkSym);
+
+    const [chartRes, searchRes, tsRes, benchRes, twseRes] = await Promise.allSettled([
+        fetchJsonViaProxy(chartUrl),
+        fetchJsonViaProxy(searchUrl),
+        shouldFetchFundamentals ? fetchJsonViaProxy(timeseriesUrl) : Promise.resolve(null),
+        shouldFetchBenchmark && benchmarkSym ? fetchBenchmarkSeries(benchmarkSym, forceRefresh) : Promise.resolve([]),
+        sym.endsWith('.TW') ? fetchTwseValuationMap(forceRefresh) : Promise.resolve(new Map()),
+    ]);
+
+    const chartParsed = chartRes.status === 'fulfilled' ? extractChartSeries(chartRes.value) : null;
+    const searchQuote = searchRes.status === 'fulfilled' ? searchRes.value?.quotes?.[0] : null;
+    const tsJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
+    const benchSeries = benchRes.status === 'fulfilled' ? benchRes.value : [];
+    const twseMap = twseRes.status === 'fulfilled' ? twseRes.value : new Map();
+
+    if (!chartParsed && !searchQuote && !tsJson) {
+        throw new Error('Unable to load stock overview');
+    }
+
+    const assetKind = classifyAssetKind(sym, searchQuote?.quoteType);
+    const isEquity = assetKind === 'equity';
+
+    const chartMeta = chartParsed?.meta || {};
+    const defaultCurrency = market === 'TW' ? 'TWD' : 'USD';
+    const currency = typeof chartMeta.currency === 'string' && chartMeta.currency.trim()
+        ? chartMeta.currency.trim().toUpperCase()
+        : defaultCurrency;
+
+    const lastSeriesClose = chartParsed && chartParsed.series.length > 0
+        ? chartParsed.series[chartParsed.series.length - 1].close
+        : null;
+    const currentPrice = positiveOrNull(options?.currentPrice)
+        ?? positiveOrNull(chartMeta.regularMarketPrice)
+        ?? positiveOrNull(lastSeriesClose);
+
+    const volume = positiveOrNull(chartMeta.regularMarketVolume)
+        ?? (chartParsed && chartParsed.volumes.length > 0
+            ? positiveOrNull(chartParsed.volumes[chartParsed.volumes.length - 1])
+            : null);
+    const avgVolume30d = chartParsed ? computeAvgVolume30D(chartParsed.volumes) : null;
+
+    const beta1y = chartParsed && benchSeries.length >= 20 && sym !== benchmarkSym && assetKind !== 'crypto'
+        ? computeBeta1Y(chartParsed.series, benchSeries)
+        : null;
+
+    const fundamentals = isEquity && tsJson
+        ? parseFundamentalsTimeseries(tsJson, currency)
+        : null;
+
+    const twseCode = sym.endsWith('.TW') ? sym.slice(0, -3) : '';
+    const twseVal = twseCode ? twseMap.get(twseCode) : undefined;
+
+    const sharesOutstanding = isEquity ? (fundamentals?.sharesOutstanding ?? null) : null;
+    const marketCap = isEquity && currentPrice !== null && sharesOutstanding !== null
+        ? currentPrice * sharesOutstanding
+        : null;
+
+    const netIncomeTtm = isEquity ? (fundamentals?.trailingNetIncome ?? fundamentals?.netIncomeFy ?? null) : null;
+    const basicEpsTtm = isEquity && netIncomeTtm !== null && sharesOutstanding !== null
+        ? netIncomeTtm / sharesOutstanding
+        : null;
+
+    const computedPe = isEquity && currentPrice !== null && basicEpsTtm !== null && basicEpsTtm > 0
+        ? currentPrice / basicEpsTtm
+        : null;
+    const peTtm = isEquity
+        ? (twseVal?.pe ?? computedPe ?? fundamentals?.annualPeRatio ?? null)
+        : null;
+
+    const trailingDivPerShare = chartParsed?.trailingDividendPerShare ?? null;
+    const chartDivYieldPct = trailingDivPerShare !== null && currentPrice !== null && currentPrice > 0
+        ? (trailingDivPerShare / currentPrice) * 100
+        : null;
+    const cashDivYieldPct =
+        isEquity
+        && fundamentals?.trailingCashDividendsPaid !== null
+        && fundamentals?.trailingCashDividendsPaid !== undefined
+        && fundamentals.trailingCashDividendsPaid > 0
+        && marketCap !== null
+        && marketCap > 0
+            ? (fundamentals.trailingCashDividendsPaid / marketCap) * 100
+            : null;
+    const dividendYieldPct = assetKind === 'crypto' || assetKind === 'index'
+        ? null
+        : (twseVal?.dividendYield ?? chartDivYieldPct ?? cashDivYieldPct ?? null);
+
+    const revenueFy = isEquity ? (fundamentals?.revenueFy ?? null) : null;
+    const grossProfitFy = isEquity ? (fundamentals?.grossProfitFy ?? null) : null;
+    const operatingIncomeFy = isEquity ? (fundamentals?.operatingIncomeFy ?? null) : null;
+
+    const grossMarginPct =
+        revenueFy !== null && revenueFy > 0 && grossProfitFy !== null && Number.isFinite((grossProfitFy / revenueFy) * 100)
+            ? (grossProfitFy / revenueFy) * 100
+            : null;
+    const operatingMarginPct =
+        revenueFy !== null && revenueFy > 0 && operatingIncomeFy !== null && Number.isFinite((operatingIncomeFy / revenueFy) * 100)
+            ? (operatingIncomeFy / revenueFy) * 100
+            : null;
+
+    const overview: StockOverviewData = {
+        symbol: sym,
+        assetKind,
+        exchangeLabel: resolveExchangeLabel(sym, searchQuote?.exchDisp, chartMeta.exchangeName),
+        currency: fundamentals?.currency || currency,
+        ...(typeof searchQuote?.sectorDisp === 'string' && searchQuote.sectorDisp ? { sector: searchQuote.sectorDisp } : {}),
+        ...(typeof searchQuote?.industryDisp === 'string' && searchQuote.industryDisp ? { industry: searchQuote.industryDisp } : {}),
+        volume,
+        avgVolume30d,
+        marketCap: finiteOrNull(marketCap),
+        dividendYieldPct: finiteOrNull(dividendYieldPct),
+        peTtm: finiteOrNull(peTtm),
+        basicEpsTtm: finiteOrNull(basicEpsTtm),
+        netIncomeFy: isEquity ? finiteOrNull(fundamentals?.netIncomeFy) : null,
+        revenueFy: finiteOrNull(revenueFy),
+        sharesOutstanding: finiteOrNull(sharesOutstanding),
+        beta1y: finiteOrNull(beta1y),
+        fiftyTwoWeekHigh: chartParsed?.high52w ?? null,
+        fiftyTwoWeekLow: chartParsed?.low52w ?? null,
+        currentPrice,
+        grossProfitFy: finiteOrNull(grossProfitFy),
+        grossMarginPct: finiteOrNull(grossMarginPct),
+        operatingIncomeFy: finiteOrNull(operatingIncomeFy),
+        operatingMarginPct: finiteOrNull(operatingMarginPct),
+        freeCashFlowFy: isEquity ? finiteOrNull(fundamentals?.freeCashFlowFy) : null,
+        annualCashDividendsPaid: isEquity ? finiteOrNull(fundamentals?.annualCashDividendsPaid) : null,
+        trailingDividendPerShare: finiteOrNull(trailingDivPerShare),
+        pbRatio: isEquity ? (twseVal?.pb ?? null) : null,
+        ...(fundamentals?.fiscalYearEnd ? { fiscalYearEnd: fundamentals.fiscalYearEnd } : {}),
+        annualEarnings: isEquity ? (fundamentals?.annualEarnings ?? []) : [],
+        quarterlyEarnings: isEquity ? (fundamentals?.quarterlyEarnings ?? []) : [],
+        fetchedAt: Date.now(),
+    };
+
+    overviewCache.set(cacheKey, {
+        value: overview,
+        expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+    });
+    return overview;
+}

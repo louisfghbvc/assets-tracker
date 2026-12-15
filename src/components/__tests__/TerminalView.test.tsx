@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { TerminalView, type TerminalHolding } from '../TerminalView';
 import * as liveStream from '../../services/liveStream';
 import * as terminalData from '../../services/terminalData';
+import * as terminalInsights from '../../services/terminalInsights';
 import { loadIndicatorSettings } from '../../utils/terminalIndicators';
 
 vi.mock('../TerminalChart', () => ({
@@ -630,5 +631,80 @@ describe('TerminalView', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('lazily fetches Overview and News only when switching away from Chart and restores Chart cleanly', async () => {
+        vi.spyOn(terminalData, 'fetchTerminalCandles').mockResolvedValue({
+            resolvedSymbol: 'NVDA',
+            bars: SAMPLE_BARS,
+            fetchedAt: Date.now(),
+            fromCache: false,
+        });
+        const overviewSpy = vi.spyOn(terminalInsights, 'fetchStockOverview').mockResolvedValue({
+            symbol: 'NVDA',
+            assetKind: 'equity',
+            exchangeLabel: 'NASDAQ',
+            currency: 'USD',
+            volume: 200_000_000,
+            avgVolume30d: 250_000_000,
+            marketCap: 3_000_000_000_000,
+            dividendYieldPct: 0.5,
+            peTtm: 30,
+            basicEpsTtm: 4.5,
+            netIncomeFy: 100_000_000_000,
+            revenueFy: 200_000_000_000,
+            sharesOutstanding: 24_000_000_000,
+            beta1y: 1.9,
+            fiftyTwoWeekHigh: 160,
+            fiftyTwoWeekLow: 80,
+            currentPrice: 145,
+            grossProfitFy: 140_000_000_000,
+            grossMarginPct: 70,
+            operatingIncomeFy: 110_000_000_000,
+            operatingMarginPct: 55,
+            freeCashFlowFy: 85_000_000_000,
+            annualCashDividendsPaid: 900_000_000,
+            trailingDividendPerShare: 0.4,
+            pbRatio: null,
+            annualEarnings: [
+                { asOfDate: '2026-01-31', label: '2026', revenue: 200_000_000_000, netIncome: 100_000_000_000, netMarginPct: 50, currency: 'USD' },
+            ],
+            quarterlyEarnings: [],
+            fetchedAt: Date.now(),
+        });
+        const newsSpy = vi.spyOn(terminalInsights, 'fetchStockNews').mockResolvedValue([
+            {
+                id: 'n-nvda-1',
+                title: 'Nvidia Blackwell Demand Surges',
+                link: 'https://finance.yahoo.com/news/blackwell.html',
+                publisher: 'Reuters',
+                publishedAt: Date.now() - 600_000,
+                source: 'yahoo-search',
+            },
+        ]);
+
+        render(<TerminalView holdings={HOLDINGS} initialSymbol="NVDA" language="zh" hideValues={false} />);
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+
+        // Lazy: neither Overview nor News is fetched on initial Chart sub-view
+        expect(overviewSpy).not.toHaveBeenCalled();
+        expect(newsSpy).not.toHaveBeenCalled();
+
+        // Switch to Overview
+        fireEvent.click(screen.getByTestId('terminal-view-tab-overview'));
+        await waitFor(() => expect(screen.getByTestId('terminal-key-stats')).toBeInTheDocument());
+        expect(overviewSpy).toHaveBeenCalledTimes(1);
+        expect(newsSpy).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('terminal-exchange-label')).toHaveTextContent('NASDAQ');
+        expect(screen.getByTestId('terminal-flash-news')).toHaveTextContent('Nvidia Blackwell Demand Surges');
+
+        // Click flash news banner -> navigates to News tab
+        fireEvent.click(screen.getByTestId('terminal-flash-news'));
+        await waitFor(() => expect(screen.getByTestId('terminal-news-panel')).toBeInTheDocument());
+        expect(screen.getByTestId('terminal-news-item')).toHaveTextContent('Nvidia Blackwell Demand Surges');
+
+        // Switch back to Chart -> Chart stage restored seamlessly
+        fireEvent.click(screen.getByTestId('terminal-view-tab-chart'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
     });
 });

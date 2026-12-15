@@ -3,7 +3,15 @@ import { createPortal } from 'react-dom';
 import { Eye, EyeOff, Moon, RefreshCw, Search, SlidersHorizontal, Star, Sun, X } from 'lucide-react';
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
+import { TerminalNewsPanel } from './TerminalNewsPanel';
+import { TerminalOverviewPanel } from './TerminalOverviewPanel';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
+import {
+    fetchStockNews,
+    fetchStockOverview,
+    type StockNewsItem,
+    type StockOverviewData,
+} from '../services/terminalInsights';
 import {
     subscribeLiveQuotes,
     type LiveStreamSource,
@@ -176,6 +184,17 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [searchQuery, setSearchQuery] = useState<string>('');
     const [searchResults, setSearchResults] = useState<WatchlistItem[]>([]);
     const [isSearching, setIsSearching] = useState<boolean>(false);
+
+    type TerminalSubView = 'chart' | 'overview' | 'news';
+    const [activeSubView, setActiveSubView] = useState<TerminalSubView>('chart');
+    const [overviewData, setOverviewData] = useState<StockOverviewData | null>(null);
+    const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
+    const [overviewError, setOverviewError] = useState<string | null>(null);
+    const [newsItems, setNewsItems] = useState<StockNewsItem[]>([]);
+    const [newsLoading, setNewsLoading] = useState<boolean>(false);
+    const [newsError, setNewsError] = useState<string | null>(null);
+    const [insightsNonce, setInsightsNonce] = useState<number>(0);
+    const forceInsightsRefreshRef = useRef<boolean>(false);
 
     const updatePrefs = (patch: Partial<TerminalPreferences>) => {
         setPrefs((prev) => {
@@ -671,9 +690,89 @@ export const TerminalView: FC<TerminalViewProps> = ({
     };
 
     const handleRefreshOrRetry = () => {
+        if (activeSubView !== 'chart') {
+            forceInsightsRefreshRef.current = true;
+            setInsightsNonce((n) => n + 1);
+        }
         forceRefreshRef.current = true;
         setRefreshNonce((n) => n + 1);
     };
+
+    const handleRefreshInsights = () => {
+        forceInsightsRefreshRef.current = true;
+        setInsightsNonce((n) => n + 1);
+    };
+
+    // Reset insights state when symbol changes so stale data never flashes
+    useEffect(() => {
+        setOverviewData(null);
+        setOverviewError(null);
+        setNewsItems([]);
+        setNewsError(null);
+    }, [activeSymbol]);
+
+    // Lazy-fetch overview & news ONLY when Overview or News sub-view is active
+    useEffect(() => {
+        if (activeSubView === 'chart') return;
+        let cancelled = false;
+        const forceRefresh = forceInsightsRefreshRef.current;
+        forceInsightsRefreshRef.current = false;
+
+        if (activeSubView === 'overview') {
+            if (!overviewData || overviewData.symbol !== currentSymbolKey || forceRefresh) {
+                setOverviewLoading(true);
+                setOverviewError(null);
+                fetchStockOverview(currentSymbolKey, {
+                    language,
+                    currentPrice: displayedRegularPrice,
+                    forceRefresh,
+                })
+                    .then((data) => {
+                        if (cancelled) return;
+                        setOverviewData(data);
+                        setOverviewLoading(false);
+                    })
+                    .catch((err: unknown) => {
+                        if (cancelled) return;
+                        setOverviewError(err instanceof Error && err.message ? err.message : t.terminalOverviewError);
+                        setOverviewLoading(false);
+                    });
+            }
+        }
+
+        if (newsItems.length === 0 || forceRefresh) {
+            setNewsLoading(true);
+            setNewsError(null);
+            fetchStockNews(currentSymbolKey, {
+                language,
+                displayName: displayName !== currentSymbolKey ? displayName : undefined,
+                forceRefresh,
+            })
+                .then((items) => {
+                    if (cancelled) return;
+                    setNewsItems(items);
+                    setNewsLoading(false);
+                })
+                .catch((err: unknown) => {
+                    if (cancelled) return;
+                    setNewsError(err instanceof Error && err.message ? err.message : t.terminalNewsError);
+                    setNewsLoading(false);
+                });
+        }
+
+        return () => {
+            cancelled = true;
+        };
+    }, [activeSubView, currentSymbolKey, language, insightsNonce]);
+
+    const inferredMarket = inferTerminalMarket(currentSymbolKey);
+    const exchangeTag = (overviewData?.symbol === currentSymbolKey && overviewData.exchangeLabel)
+        ? overviewData.exchangeLabel
+        : inferredMarket === 'TW'
+            ? (language === 'zh' ? '台灣' : (currentSymbolKey.endsWith('.TWO') ? 'TPEx' : 'TWSE'))
+            : inferredMarket === 'Index'
+                ? (language === 'zh' ? '指數' : 'Index')
+                : inferredMarket;
 
     const handleSearchSubmit = (e: FormEvent) => {
         e.preventDefault();
@@ -780,8 +879,15 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         onClick={() => setIsSearchOpen(true)}
                     >
                         <span className="terminal-title-name">{displayName}</span>
-                        <span className="terminal-title-code" data-testid="terminal-active-symbol">
-                            {currentSymbolKey}
+                        <span className="terminal-title-sub">
+                            <span className="terminal-title-code" data-testid="terminal-active-symbol">
+                                {currentSymbolKey}
+                            </span>
+                            {exchangeTag && (
+                                <span className="terminal-exchange-sep" data-testid="terminal-exchange-label">
+                                    · {exchangeTag}
+                                </span>
+                            )}
                         </span>
                     </button>
                     <button
@@ -939,81 +1045,142 @@ export const TerminalView: FC<TerminalViewProps> = ({
                 </div>
             </div>
 
-            {/* Segmented Timeframe Bar (5m / 15m / 30m / 60m / 1D / 1W / 1M) */}
-            <div className="terminal-tf-bar" role="group" aria-label="Timeframe selector">
-                {TIMEFRAMES.map((tf) => (
-                    <button
-                        key={tf}
-                        type="button"
-                        data-testid={`terminal-tf-${tf}`}
-                        aria-pressed={prefs.timeframe === tf}
-                        className={`terminal-tf-btn${prefs.timeframe === tf ? ' active' : ''}`}
-                        onClick={() => updatePrefs({ timeframe: tf })}
-                    >
-                        {timeframeLabels[tf]}
-                    </button>
-                ))}
+            {/* Segmented Sub-View Switcher (Chart / Overview / News) */}
+            <div className="terminal-subview-bar" role="group" aria-label="Terminal section selector">
+                <button
+                    type="button"
+                    data-testid="terminal-view-tab-chart"
+                    aria-pressed={activeSubView === 'chart'}
+                    className={`terminal-subview-btn${activeSubView === 'chart' ? ' active' : ''}`}
+                    onClick={() => setActiveSubView('chart')}
+                >
+                    {t.terminalSubViewChart}
+                </button>
+                <button
+                    type="button"
+                    data-testid="terminal-view-tab-overview"
+                    aria-pressed={activeSubView === 'overview'}
+                    className={`terminal-subview-btn${activeSubView === 'overview' ? ' active' : ''}`}
+                    onClick={() => setActiveSubView('overview')}
+                >
+                    {t.terminalSubViewOverview}
+                </button>
+                <button
+                    type="button"
+                    data-testid="terminal-view-tab-news"
+                    aria-pressed={activeSubView === 'news'}
+                    className={`terminal-subview-btn${activeSubView === 'news' ? ' active' : ''}`}
+                    onClick={() => setActiveSubView('news')}
+                >
+                    {t.terminalSubViewNews}
+                </button>
             </div>
 
-            {/* Main Dual-Pane Chart Stage */}
-            <div className="terminal-chart-stage">
-                {loading && (
-                    <div className="terminal-chart-state" role="status">
-                        <div className="spinner" />
-                        <span>{t.terminalLoading}</span>
+            {activeSubView === 'chart' && (
+                <>
+                    {/* Segmented Timeframe Bar (5m / 15m / 30m / 60m / 1D / 1W / 1M) */}
+                    <div className="terminal-tf-bar" role="group" aria-label="Timeframe selector">
+                        {TIMEFRAMES.map((tf) => (
+                            <button
+                                key={tf}
+                                type="button"
+                                data-testid={`terminal-tf-${tf}`}
+                                aria-pressed={prefs.timeframe === tf}
+                                className={`terminal-tf-btn${prefs.timeframe === tf ? ' active' : ''}`}
+                                onClick={() => updatePrefs({ timeframe: tf })}
+                            >
+                                {timeframeLabels[tf]}
+                            </button>
+                        ))}
                     </div>
-                )}
 
-                {!loading && error && (
-                    <div className="terminal-chart-state error" role="alert">
-                        <p>{error}</p>
-                        <button
-                            type="button"
-                            className="terminal-retry-btn"
-                            data-testid="terminal-retry-btn"
-                            onClick={handleRefreshOrRetry}
-                        >
-                            {t.terminalRetry}
-                        </button>
+                    {/* Main Dual-Pane Chart Stage */}
+                    <div className="terminal-chart-stage">
+                        {loading && (
+                            <div className="terminal-chart-state" role="status">
+                                <div className="spinner" />
+                                <span>{t.terminalLoading}</span>
+                            </div>
+                        )}
+
+                        {!loading && error && (
+                            <div className="terminal-chart-state error" role="alert">
+                                <p>{error}</p>
+                                <button
+                                    type="button"
+                                    className="terminal-retry-btn"
+                                    data-testid="terminal-retry-btn"
+                                    onClick={handleRefreshOrRetry}
+                                >
+                                    {t.terminalRetry}
+                                </button>
+                            </div>
+                        )}
+
+                        {!loading && !error && bars.length > 0 && (
+                            <TerminalChart
+                                symbol={currentSymbolKey}
+                                bars={bars}
+                                events={events}
+                                timeframe={prefs.timeframe}
+                                scaleMode={prefs.scaleMode}
+                                colorScheme={colorScheme}
+                                avgCost={matchedHolding?.cost ?? null}
+                                showCostLine={prefs.showCostLine}
+                                hideValues={hideValues}
+                                language={language}
+                                indicators={indicators}
+                                isHolding={matchedHolding !== null}
+                                liveTickPrice={liveTickPrice}
+                                onToggleOverlay={toggleOverlay}
+                                onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
+                            />
+                        )}
                     </div>
-                )}
 
-                {!loading && !error && bars.length > 0 && (
-                    <TerminalChart
-                        symbol={currentSymbolKey}
-                        bars={bars}
-                        events={events}
-                        timeframe={prefs.timeframe}
-                        scaleMode={prefs.scaleMode}
-                        colorScheme={colorScheme}
-                        avgCost={matchedHolding?.cost ?? null}
-                        showCostLine={prefs.showCostLine}
-                        hideValues={hideValues}
-                        language={language}
-                        indicators={indicators}
-                        isHolding={matchedHolding !== null}
-                        liveTickPrice={liveTickPrice}
-                        onToggleOverlay={toggleOverlay}
-                        onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
-                    />
-                )}
-            </div>
+                    {/* Bottom Synchronized Sub-Chart Switcher */}
+                    <nav className="terminal-sub-bar" data-testid="terminal-sub-bar" aria-label="Sub-chart indicator selector">
+                        {SUB_INDICATORS.map((sub) => (
+                            <button
+                                key={sub}
+                                type="button"
+                                data-testid={`terminal-sub-${sub}`}
+                                aria-pressed={indicators.activeSubPane === sub}
+                                className={`terminal-sub-tab${indicators.activeSubPane === sub ? ' active' : ''}`}
+                                onClick={() => selectSubPane(sub)}
+                            >
+                                {subLabels[sub]}
+                            </button>
+                        ))}
+                    </nav>
+                </>
+            )}
 
-            {/* Bottom Synchronized Sub-Chart Switcher */}
-            <nav className="terminal-sub-bar" data-testid="terminal-sub-bar" aria-label="Sub-chart indicator selector">
-                {SUB_INDICATORS.map((sub) => (
-                    <button
-                        key={sub}
-                        type="button"
-                        data-testid={`terminal-sub-${sub}`}
-                        aria-pressed={indicators.activeSubPane === sub}
-                        className={`terminal-sub-tab${indicators.activeSubPane === sub ? ' active' : ''}`}
-                        onClick={() => selectSubPane(sub)}
-                    >
-                        {subLabels[sub]}
-                    </button>
-                ))}
-            </nav>
+            {activeSubView === 'overview' && (
+                <TerminalOverviewPanel
+                    symbol={currentSymbolKey}
+                    overview={overviewData}
+                    loading={overviewLoading}
+                    error={overviewError}
+                    latestNews={newsItems[0] ?? null}
+                    newsLoading={newsLoading}
+                    livePrice={displayedRegularPrice}
+                    language={language}
+                    onOpenNewsTab={() => setActiveSubView('news')}
+                    onRetry={handleRefreshInsights}
+                />
+            )}
+
+            {activeSubView === 'news' && (
+                <TerminalNewsPanel
+                    symbol={currentSymbolKey}
+                    items={newsItems}
+                    loading={newsLoading}
+                    error={newsError}
+                    language={language}
+                    onRefresh={handleRefreshInsights}
+                />
+            )}
 
             {/* Indicator & Display Parameter Drawer */}
             <TerminalSettingsDrawer
