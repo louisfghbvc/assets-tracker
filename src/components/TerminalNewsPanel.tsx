@@ -1,6 +1,6 @@
 import type { FC } from 'react';
-import { ExternalLink, Newspaper, RefreshCw } from 'lucide-react';
-import { formatRelativeNewsTime, type StockNewsItem } from '../services/terminalInsights';
+import { ChevronRight, Newspaper, RefreshCw, Zap } from 'lucide-react';
+import { formatBannerNewsTimestamp, formatRelativeNewsTime, type StockNewsItem } from '../services/terminalInsights';
 import { translations, type Language } from '../translations';
 
 export interface TerminalNewsPanelProps {
@@ -10,6 +10,7 @@ export interface TerminalNewsPanelProps {
     error: string | null;
     language: Language;
     onRefresh: () => void;
+    onSelectNews: (item: StockNewsItem) => void;
 }
 
 export const TerminalNewsPanel: FC<TerminalNewsPanelProps> = ({
@@ -19,6 +20,7 @@ export const TerminalNewsPanel: FC<TerminalNewsPanelProps> = ({
     error,
     language,
     onRefresh,
+    onSelectNews,
 }) => {
     const t = translations[language];
 
@@ -76,20 +78,28 @@ export const TerminalNewsPanel: FC<TerminalNewsPanelProps> = ({
             {items.length > 0 && (
                 <div className="news-list">
                     {items.map((item) => {
-                        const relTime = formatRelativeNewsTime(item.publishedAt, language);
+                        const relTime = formatBannerNewsTimestamp(item.publishedAt, language)
+                            || formatRelativeNewsTime(item.publishedAt, language);
                         return (
-                            <a
+                            <button
                                 key={item.id}
-                                href={item.link}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                                type="button"
                                 className="news-card"
                                 data-testid="terminal-news-item"
+                                onClick={() => onSelectNews(item)}
                             >
                                 <div className="news-card-meta">
                                     <span className="news-publisher">{item.publisher}</span>
                                     {relTime && <span className="news-time">{relTime}</span>}
-                                    <ExternalLink size={12} className="news-ext-icon" aria-hidden="true" />
+                                    {item.isFlash && (
+                                        <span className="news-flash-badge" title={t.terminalNewsFlashBadge}>
+                                            <Zap size={10} aria-hidden="true" />
+                                        </span>
+                                    )}
+                                    {item.isPaywall && (
+                                        <span className="news-preview-badge">{t.terminalNewsPreviewBadge}</span>
+                                    )}
+                                    <ChevronRight size={14} className="news-ext-icon" aria-hidden="true" />
                                 </div>
                                 <h4 className="news-card-title">{item.title}</h4>
                                 {item.summary && <p className="news-card-summary">{item.summary}</p>}
@@ -102,7 +112,7 @@ export const TerminalNewsPanel: FC<TerminalNewsPanelProps> = ({
                                         ))}
                                     </div>
                                 )}
-                            </a>
+                            </button>
                         );
                     })}
                 </div>

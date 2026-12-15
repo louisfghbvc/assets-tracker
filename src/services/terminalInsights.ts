@@ -7,11 +7,24 @@ export interface StockNewsItem {
     id: string;
     title: string;
     link: string;
+    storyUrl?: string;
     publisher: string;
     publishedAt: number;
     summary?: string;
     relatedTickers?: string[];
-    source: 'yahoo-search' | 'yahoo-rss' | 'google-rss';
+    isFlash?: boolean;
+    isPaywall?: boolean;
+    tags?: string[];
+    source: 'tradingview' | 'yahoo-search' | 'yahoo-rss' | 'google-rss';
+}
+
+export interface StockNewsArticle {
+    url: string;
+    paragraphs: string[];
+    imageUrl?: string;
+    tags?: string[];
+    isPaywallExcerpt?: boolean;
+    fetchedAt: number;
 }
 
 export interface FinancialPeriodPoint {
@@ -80,6 +93,7 @@ export interface FundamentalsParsedResult {
 
 export const OVERVIEW_CACHE_TTL_MS = 30 * 60_000;
 export const NEWS_CACHE_TTL_MS = 5 * 60_000;
+export const ARTICLE_CACHE_TTL_MS = 15 * 60_000;
 export const BENCHMARK_CACHE_TTL_MS = 30 * 60_000;
 export const TWSE_BWIBBU_CACHE_TTL_MS = 30 * 60_000;
 const REQUEST_TIMEOUT_MS = 6_000;
@@ -91,12 +105,14 @@ interface CacheEntry<T> {
 
 const overviewCache = new Map<string, CacheEntry<StockOverviewData>>();
 const newsCache = new Map<string, CacheEntry<StockNewsItem[]>>();
+const articleCache = new Map<string, CacheEntry<StockNewsArticle>>();
 const benchmarkCache = new Map<string, CacheEntry<Array<{ date: string; close: number }>>>();
 let twseValuationCache: CacheEntry<Map<string, { pe: number | null; dividendYield: number | null; pb: number | null }>> | null = null;
 
 export function clearTerminalInsightsCache(): void {
     overviewCache.clear();
     newsCache.clear();
+    articleCache.clear();
     benchmarkCache.clear();
     twseValuationCache = null;
 }
@@ -306,7 +322,7 @@ export function parseRssNewsXml(xml: string, source: 'yahoo-rss' | 'google-rss')
         if (descTag && source !== 'google-rss') {
             const plainDesc = cleanPlainText(descTag.value);
             if (plainDesc && plainDesc !== title) {
-                summary = plainDesc.length > 200 ? `${plainDesc.slice(0, 197)}...` : plainDesc;
+                summary = plainDesc.length > 400 ? `${plainDesc.slice(0, 397)}...` : plainDesc;
             }
         }
 
@@ -361,6 +377,140 @@ export function parseYahooSearchNews(json: any): StockNewsItem[] {
     return out;
 }
 
+const TV_INDEX_MAP: Record<string, string> = {
+    '^GSPC': 'SP:SPX',
+    '^IXIC': 'NASDAQ:IXIC',
+    '^DJI': 'DJ:DJI',
+    '^SOX': 'NASDAQ:SOX',
+    '^TWII': 'TWSE:TAIEX',
+    '^VIX': 'TVC:VIX',
+};
+
+const TV_REVERSE_INDEX_MAP: Record<string, string> = {
+    'SP:SPX': '^GSPC',
+    'NASDAQ:IXIC': '^IXIC',
+    'DJ:DJI': '^DJI',
+    'NASDAQ:SOX': '^SOX',
+    'TWSE:TAIEX': '^TWII',
+    'TVC:VIX': '^VIX',
+};
+
+export function resolveTradingViewNewsSymbol(rawSymbol: string, yahooExchange?: string): string | null {
+    const sym = toChartQuerySymbol(rawSymbol);
+    if (!sym) return null;
+
+    if (TV_INDEX_MAP[sym]) return TV_INDEX_MAP[sym];
+    if (sym.endsWith('.TW')) return `TWSE:${sym.slice(0, -3)}`;
+    if (sym.endsWith('.TWO')) return `TPEX:${sym.slice(0, -4)}`;
+    if (sym.endsWith('-USD')) return `CRYPTO:${sym.slice(0, -4)}USD`;
+    if (sym.endsWith('-USDT')) return `CRYPTO:${sym.slice(0, -5)}USD`;
+    if (sym.startsWith('^')) return null;
+
+    const exch = (yahooExchange || '').trim().toUpperCase();
+    const tvTicker = sym.replace(/-/g, '.');
+    if (exch === 'NMS' || exch === 'NGM' || exch === 'NCM' || exch === 'NASDAQ') {
+        return `NASDAQ:${tvTicker}`;
+    }
+    if (exch === 'NYQ' || exch === 'NYSE') {
+        return `NYSE:${tvTicker}`;
+    }
+    if (
+        exch === 'ASE'
+        || exch === 'PCX'
+        || exch === 'BTS'
+        || exch === 'AMEX'
+        || exch === 'NYSEARCA'
+        || exch === 'NYSE ARCA'
+        || exch === 'CBOE'
+    ) {
+        return `AMEX:${tvTicker}`;
+    }
+    return null;
+}
+
+function mapTvRelatedTicker(rawSym: string): string | null {
+    const clean = (rawSym || '').trim().toUpperCase();
+    if (!clean) return null;
+    if (TV_REVERSE_INDEX_MAP[clean]) return TV_REVERSE_INDEX_MAP[clean];
+
+    const colonIdx = clean.indexOf(':');
+    if (colonIdx === -1) return clean;
+    const prefix = clean.slice(0, colonIdx);
+    const code = clean.slice(colonIdx + 1);
+    if (!code) return null;
+
+    if (prefix === 'TWSE') return `${code}.TW`;
+    if (prefix === 'TPEX') return `${code}.TWO`;
+    if (prefix === 'CRYPTO') {
+        if (code.endsWith('USDT') && code.length > 4) return `${code.slice(0, -4)}-USDT`;
+        if (code.endsWith('USD') && code.length > 3) return `${code.slice(0, -3)}-USD`;
+        return code;
+    }
+    if (prefix === 'NASDAQ' || prefix === 'NYSE' || prefix === 'AMEX' || prefix === 'NYSEARCA') {
+        return code.replace(/\./g, '-');
+    }
+    return code;
+}
+
+export function parseTradingViewNews(json: any, language: 'zh' | 'en'): StockNewsItem[] {
+    const rawItems = Array.isArray(json?.items) ? json.items : [];
+    if (rawItems.length === 0) return [];
+
+    const tvOrigin = language === 'zh' ? 'https://tw.tradingview.com' : 'https://www.tradingview.com';
+    const out: StockNewsItem[] = [];
+
+    for (const raw of rawItems) {
+        if (!raw || typeof raw !== 'object') continue;
+        const title = cleanPlainText(typeof raw.title === 'string' ? raw.title : '');
+        if (!title) continue;
+
+        const rawTs = typeof raw.published === 'number' && Number.isFinite(raw.published) ? raw.published : 0;
+        const publishedAt = rawTs > 0 ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : 0;
+
+        const rawPath = typeof raw.storyPath === 'string' ? raw.storyPath.trim() : '';
+        const storyUrl = rawPath.startsWith('/') ? `${tvOrigin}${rawPath}` : undefined;
+        const rawLink = typeof raw.link === 'string' ? raw.link.trim() : '';
+        const link = isSafeHttpUrl(rawLink) ? rawLink : (storyUrl && isSafeHttpUrl(storyUrl) ? storyUrl : '');
+        if (!link) continue;
+
+        const publisher = cleanPlainText(typeof raw.provider?.name === 'string' ? raw.provider.name : '') || 'TradingView';
+
+        const tickerSet = new Set<string>();
+        if (Array.isArray(raw.relatedSymbols)) {
+            for (const symObj of raw.relatedSymbols) {
+                const mapped = typeof symObj?.symbol === 'string' ? mapTvRelatedTicker(symObj.symbol) : null;
+                if (mapped) tickerSet.add(mapped);
+                if (tickerSet.size >= 5) break;
+            }
+        }
+        const relatedTickers = tickerSet.size > 0 ? Array.from(tickerSet) : undefined;
+        const isFlash = Boolean(raw.is_flash || raw.urgency === 1);
+        const isPaywall = Boolean(raw.paywall || raw.permission === 'headline');
+        const id = typeof raw.id === 'string' && raw.id
+            ? `tradingview:${raw.id}`
+            : `tradingview:${rawPath || link}`;
+
+        out.push({
+            id,
+            title,
+            link,
+            ...(storyUrl && isSafeHttpUrl(storyUrl) ? { storyUrl } : {}),
+            publisher,
+            publishedAt,
+            ...(relatedTickers ? { relatedTickers } : {}),
+            ...(isFlash ? { isFlash: true } : {}),
+            ...(isPaywall ? { isPaywall: true } : {}),
+            source: 'tradingview',
+        });
+    }
+
+    return out;
+}
+
+export function isBrokenYahooRedirectLink(link: string): boolean {
+    return /^https?:\/\/finance\.yahoo\.com\/m\//i.test((link || '').trim());
+}
+
 function normalizeUrlKey(rawLink: string): string {
     try {
         const u = new URL(rawLink);
@@ -386,8 +536,9 @@ function normalizeTitleKey(title: string): string {
 
 function richnessScore(item: StockNewsItem): number {
     let score = 0;
-    if (item.source === 'yahoo-search') score += 4;
-    else if (item.source === 'yahoo-rss') score += 3;
+    if (item.source === 'tradingview') score += item.isPaywall ? 2 : 5;
+    else if (item.source === 'yahoo-rss') score += 4;
+    else if (item.source === 'yahoo-search') score += isBrokenYahooRedirectLink(item.link) ? 2 : 4;
     else score += 1;
     if (item.relatedTickers?.length) score += 2;
     if (item.summary) score += 1;
@@ -395,7 +546,11 @@ function richnessScore(item: StockNewsItem): number {
     return score;
 }
 
-export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockNewsItem[] {
+function isGenericPublisher(publisher: string): boolean {
+    return !publisher || publisher === 'Yahoo Finance' || publisher === 'Google News' || publisher === 'TradingView';
+}
+
+export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 25): StockNewsItem[] {
     if (!Array.isArray(items) || items.length === 0) return [];
 
     const accepted: StockNewsItem[] = [];
@@ -410,18 +565,33 @@ export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockN
 
         if (existingIdx !== undefined) {
             const existing = accepted[existingIdx];
-            if (richnessScore(item) > richnessScore(existing)) {
-                accepted[existingIdx] = {
-                    ...item,
-                    publishedAt: Math.max(item.publishedAt, existing.publishedAt),
-                    ...(item.relatedTickers || existing.relatedTickers
-                        ? { relatedTickers: item.relatedTickers ?? existing.relatedTickers }
-                        : {}),
-                    ...(item.summary || existing.summary
-                        ? { summary: item.summary ?? existing.summary }
-                        : {}),
-                };
-            }
+            const incomingWins = richnessScore(item) > richnessScore(existing);
+            const winner = incomingWins ? item : existing;
+            const loser = incomingWins ? existing : item;
+
+            const bestLink = !isBrokenYahooRedirectLink(winner.link)
+                ? winner.link
+                : (!isBrokenYahooRedirectLink(loser.link) ? loser.link : winner.link);
+            const bestPublisher = !isGenericPublisher(winner.publisher)
+                ? winner.publisher
+                : (!isGenericPublisher(loser.publisher) ? loser.publisher : winner.publisher);
+
+            accepted[existingIdx] = {
+                ...winner,
+                link: bestLink,
+                publisher: bestPublisher,
+                publishedAt: Math.max(winner.publishedAt, loser.publishedAt),
+                ...(winner.relatedTickers || loser.relatedTickers
+                    ? { relatedTickers: winner.relatedTickers ?? loser.relatedTickers }
+                    : {}),
+                ...(winner.summary || loser.summary
+                    ? { summary: winner.summary ?? loser.summary }
+                    : {}),
+                ...(winner.storyUrl || loser.storyUrl
+                    ? { storyUrl: winner.storyUrl ?? loser.storyUrl }
+                    : {}),
+                ...(winner.isFlash || loser.isFlash ? { isFlash: true } : {}),
+            };
             continue;
         }
 
@@ -785,6 +955,7 @@ export async function fetchStockNews(
     options?: {
         language?: 'zh' | 'en';
         displayName?: string;
+        exchange?: string;
         forceRefresh?: boolean;
     },
 ): Promise<StockNewsItem[]> {
@@ -802,17 +973,28 @@ export async function fetchStockNews(
     const encSym = encodeURIComponent(sym);
     const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
     const regionParam = language === 'zh' ? 'TW' : 'US';
+    const tvLang = language === 'zh' ? 'zh-Hant' : 'en';
 
     const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=15&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
     const rssUrl = `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encSym}&region=${regionParam}&lang=${langParam}`;
 
-    const [searchRes, rssRes] = await Promise.allSettled([
-        fetchJsonViaProxy(searchUrl),
-        fetchTextViaProxy(rssUrl),
-    ]);
-
     let networkSucceeded = false;
     const collected: StockNewsItem[] = [];
+
+    const fetchTvNewsBySymbol = async (tvSym: string): Promise<StockNewsItem[]> => {
+        const tvUrl = `https://news-mediator.tradingview.com/news-flow/v2/news?filter=lang:${tvLang}&filter=symbol:${encodeURIComponent(tvSym)}&client=overview&streaming=false`;
+        const json = await fetchJsonViaProxy(tvUrl);
+        if (json) networkSucceeded = true;
+        return json ? parseTradingViewNews(json, language) : [];
+    };
+
+    const initialTvSym = resolveTradingViewNewsSymbol(sym, options?.exchange);
+
+    const [searchRes, rssRes, tvInitialRes] = await Promise.allSettled([
+        fetchJsonViaProxy(searchUrl),
+        fetchTextViaProxy(rssUrl),
+        initialTvSym ? fetchTvNewsBySymbol(initialTvSym) : Promise.resolve<StockNewsItem[]>([]),
+    ]);
 
     if (searchRes.status === 'fulfilled' && searchRes.value) {
         networkSucceeded = true;
@@ -822,8 +1004,25 @@ export async function fetchStockNews(
         networkSucceeded = true;
         collected.push(...parseRssNewsXml(rssRes.value, 'yahoo-rss'));
     }
+    if (tvInitialRes.status === 'fulfilled' && tvInitialRes.value.length > 0) {
+        collected.push(...tvInitialRes.value);
+    }
 
-    let combined = dedupeAndSortNews(collected, 20);
+    // If US exchange wasn't provided upfront, derive it from Yahoo Search quote metadata and query TradingView
+    if (!initialTvSym && searchRes.status === 'fulfilled' && searchRes.value) {
+        const q = searchRes.value?.quotes?.[0];
+        const derivedTvSym = resolveTradingViewNewsSymbol(sym, q?.exchange || q?.exchDisp);
+        if (derivedTvSym) {
+            try {
+                const tvItems = await fetchTvNewsBySymbol(derivedTvSym);
+                if (tvItems.length > 0) collected.push(...tvItems);
+            } catch {
+                // Non-critical secondary feed
+            }
+        }
+    }
+
+    let combined = dedupeAndSortNews(collected, 25);
 
     // Supplement with Google News RSS and English Yahoo Search if local results are sparse
     if (combined.length < 5) {
@@ -862,7 +1061,7 @@ export async function fetchStockNews(
                 collected.push(...r.value);
             }
         }
-        combined = dedupeAndSortNews(collected, 20);
+        combined = dedupeAndSortNews(collected, 25);
     }
 
     if (!networkSucceeded && combined.length === 0) {
@@ -874,6 +1073,280 @@ export async function fetchStockNews(
         expiresAt: Date.now() + NEWS_CACHE_TTL_MS,
     });
     return combined;
+}
+
+const YAHOO_BOILERPLATE_RE = /^(加入為\s*Google|將\s*Yahoo\s*加入\s*Google|將\s*Yahoo\s*設為首選|相關股票|延伸閱讀|更多報導|看更多相關新聞|下載\s*Yahoo|點我加入|更多鉅亨報導|原始文章)/i;
+
+function extractJsonLdArticle(doc: Document): { articleBody?: string; description?: string; imageUrl?: string } {
+    const scripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
+    let articleBody: string | undefined;
+    let description: string | undefined;
+    let imageUrl: string | undefined;
+
+    const visit = (node: any) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+            node.forEach(visit);
+            return;
+        }
+        if (Array.isArray(node['@graph'])) {
+            node['@graph'].forEach(visit);
+        }
+        const rawType = node['@type'];
+        const types = Array.isArray(rawType) ? rawType : [rawType];
+        const isArticle = types.some((t) => t === 'NewsArticle' || t === 'Article' || t === 'ReportageNewsArticle');
+        if (!isArticle) return;
+
+        if (!articleBody && typeof node.articleBody === 'string' && node.articleBody.trim()) {
+            articleBody = cleanPlainText(node.articleBody);
+        }
+        if (!description && typeof node.description === 'string' && node.description.trim()) {
+            description = cleanPlainText(node.description);
+        }
+        if (!imageUrl) {
+            const img = node.image;
+            const candidate = typeof img === 'string'
+                ? img
+                : Array.isArray(img)
+                    ? (typeof img[0] === 'string' ? img[0] : img[0]?.url)
+                    : img?.url;
+            if (typeof candidate === 'string' && isSafeHttpUrl(candidate)) {
+                imageUrl = candidate.trim();
+            }
+        }
+    };
+
+    for (const el of scripts) {
+        const raw = el.textContent?.trim();
+        if (!raw) continue;
+        try {
+            visit(JSON.parse(raw));
+        } catch {
+            // Ignore malformed JSON-LD blocks
+        }
+    }
+
+    return { articleBody, description, imageUrl };
+}
+
+function pushCleanParagraph(
+    out: string[],
+    seen: Set<string>,
+    rawText: string,
+    headlineKey: string,
+    minLen: number,
+): void {
+    const cleaned = cleanPlainText(rawText);
+    if (!cleaned || cleaned.length < minLen) return;
+    if (headlineKey && normalizeTitleKey(cleaned) === headlineKey) return;
+    if (seen.has(cleaned)) return;
+    seen.add(cleaned);
+    out.push(cleaned);
+}
+
+function stripNoiseNodes(root: Element, extraSelectors: string[] = []): Element {
+    const clone = root.cloneNode(true) as Element;
+    const selectors = [
+        'nav',
+        'aside',
+        'header',
+        'footer',
+        'script',
+        'style',
+        'noscript',
+        'form',
+        'button',
+        'svg',
+        ...extraSelectors,
+    ];
+    for (const sel of selectors) {
+        clone.querySelectorAll(sel).forEach((el) => el.remove());
+    }
+    return clone;
+}
+
+export function parseArticleHtml(
+    html: string,
+    url: string,
+    headline?: string,
+): Omit<StockNewsArticle, 'url' | 'fetchedAt'> {
+    if (!html || typeof html !== 'string' || typeof DOMParser === 'undefined') {
+        return { paragraphs: [] };
+    }
+    if (html.includes('err=404') && html.length < 4000) {
+        return { paragraphs: [], isPaywallExcerpt: true };
+    }
+
+    let hostname = '';
+    try {
+        hostname = new URL(url).hostname.toLowerCase();
+    } catch {
+        hostname = '';
+    }
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const headlineKey = headline ? normalizeTitleKey(headline) : '';
+    const ld = extractJsonLdArticle(doc);
+    const paragraphs: string[] = [];
+    const seen = new Set<string>();
+    const tags: string[] = [];
+    let imageUrl = ld.imageUrl;
+    let isPaywallExcerpt = false;
+
+    if (hostname.endsWith('tradingview.com')) {
+        const tagSeen = new Set<string>();
+        doc.querySelectorAll('[data-qa-id="news-tags-list"] a').forEach((a) => {
+            const t = cleanPlainText(a.textContent || '');
+            if (t && !tagSeen.has(t) && tags.length < 5) {
+                tagSeen.add(t);
+                tags.push(t);
+            }
+        });
+
+        const bodyRoot = doc.querySelector('article [class*="body-"]') || doc.querySelector('article');
+        if (bodyRoot) {
+            const cleanRoot = stripNoiseNodes(bodyRoot, [
+                '[class*="breadcrumbs"]',
+                '[class*="symbolsContainer"]',
+                '[data-qa-id="news-tags-list"]',
+            ]);
+            cleanRoot.querySelectorAll('p').forEach((p) => {
+                pushCleanParagraph(paragraphs, seen, p.textContent || '', headlineKey, 4);
+            });
+        }
+
+        if (paragraphs.length === 0) {
+            if (ld.articleBody) {
+                ld.articleBody.split(/\n{2,}/).forEach((part) => {
+                    pushCleanParagraph(paragraphs, seen, part, headlineKey, 4);
+                });
+            } else if (ld.description) {
+                pushCleanParagraph(paragraphs, seen, ld.description, headlineKey, 4);
+                if (paragraphs.length > 0) isPaywallExcerpt = true;
+            }
+        }
+    } else if (hostname.endsWith('yahoo.com')) {
+        const heroSrc = doc.querySelector('[data-component="blocks"] figure img, .caas-body img')?.getAttribute('src')
+            || doc.querySelector('meta[property="og:image"]')?.getAttribute('content')
+            || '';
+        if (heroSrc && isSafeHttpUrl(heroSrc) && !heroSrc.includes('yahoo_finance')) {
+            imageUrl = heroSrc.trim();
+        }
+
+        const blockContainers = Array.from(doc.querySelectorAll('[data-component="blocks"]'));
+        const roots = blockContainers.length > 0
+            ? blockContainers
+            : Array.from(doc.querySelectorAll('.caas-body, article'));
+
+        for (const root of roots) {
+            const cleanRoot = stripNoiseNodes(root, [
+                'figure',
+                '[class*="related"]',
+                '[data-test-locator="related-stocks"]',
+                '[class*="caas-readmore"]',
+            ]);
+            cleanRoot.querySelectorAll('p').forEach((p) => {
+                const raw = cleanPlainText(p.textContent || '');
+                if (!raw || YAHOO_BOILERPLATE_RE.test(raw)) return;
+                pushCleanParagraph(paragraphs, seen, raw, headlineKey, 4);
+            });
+        }
+
+        if (paragraphs.length === 0 && ld.articleBody) {
+            ld.articleBody.split(/\n{2,}/).forEach((part) => {
+                pushCleanParagraph(paragraphs, seen, part, headlineKey, 4);
+            });
+        }
+        if (paragraphs.length === 0 && ld.description) {
+            pushCleanParagraph(paragraphs, seen, ld.description, headlineKey, 4);
+            if (paragraphs.length > 0) isPaywallExcerpt = true;
+        }
+    } else {
+        const heroSrc = doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
+        if (!imageUrl && heroSrc && isSafeHttpUrl(heroSrc)) {
+            imageUrl = heroSrc.trim();
+        }
+
+        const container = doc.querySelector('article') || doc.querySelector('main') || doc.body;
+        if (container) {
+            const cleanRoot = stripNoiseNodes(container, ['figure', '[class*="related"]', '[class*="sidebar"]']);
+            cleanRoot.querySelectorAll('p').forEach((p) => {
+                const text = cleanPlainText(p.textContent || '');
+                const hasCjk = /[\u4e00-\u9fff]/.test(text);
+                pushCleanParagraph(paragraphs, seen, text, headlineKey, hasCjk ? 12 : 25);
+            });
+        }
+
+        if (paragraphs.length === 0 && ld.articleBody) {
+            ld.articleBody.split(/\n{2,}/).forEach((part) => {
+                pushCleanParagraph(paragraphs, seen, part, headlineKey, 10);
+            });
+        }
+        if (paragraphs.length === 0) {
+            const fallbackDesc = ld.description
+                || doc.querySelector('meta[property="og:description"], meta[name="description"]')?.getAttribute('content')
+                || '';
+            if (fallbackDesc) {
+                pushCleanParagraph(paragraphs, seen, fallbackDesc, headlineKey, 10);
+                if (paragraphs.length > 0) isPaywallExcerpt = true;
+            }
+        }
+    }
+
+    return {
+        paragraphs,
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
+    };
+}
+
+export async function fetchNewsArticle(item: StockNewsItem): Promise<StockNewsArticle> {
+    const primaryUrl = item.storyUrl && isSafeHttpUrl(item.storyUrl) ? item.storyUrl.trim() : item.link.trim();
+    const cached = articleCache.get(primaryUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+
+    if (!isSafeHttpUrl(primaryUrl) || isBrokenYahooRedirectLink(primaryUrl)) {
+        return {
+            url: item.link,
+            paragraphs: item.summary ? [item.summary] : [],
+            isPaywallExcerpt: true,
+            fetchedAt: Date.now(),
+        };
+    }
+
+    let usedUrl = primaryUrl;
+    let html = await fetchTextViaProxy(primaryUrl, 8_000);
+    if (!html && item.storyUrl && item.link !== item.storyUrl && isSafeHttpUrl(item.link) && !isBrokenYahooRedirectLink(item.link)) {
+        usedUrl = item.link.trim();
+        html = await fetchTextViaProxy(usedUrl, 8_000);
+    }
+
+    const parsed = html ? parseArticleHtml(html, usedUrl, item.title) : { paragraphs: [] };
+    const paragraphs = parsed.paragraphs.length > 0
+        ? parsed.paragraphs
+        : (item.summary ? [item.summary] : []);
+    const isPaywallExcerpt = Boolean(parsed.isPaywallExcerpt || (item.isPaywall && paragraphs.length <= 1));
+
+    const article: StockNewsArticle = {
+        url: item.link || usedUrl,
+        paragraphs,
+        ...(parsed.imageUrl ? { imageUrl: parsed.imageUrl } : {}),
+        ...(parsed.tags && parsed.tags.length > 0 ? { tags: parsed.tags } : {}),
+        ...(isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
+        fetchedAt: Date.now(),
+    };
+
+    if (paragraphs.length > 0) {
+        articleCache.set(primaryUrl, {
+            value: article,
+            expiresAt: Date.now() + ARTICLE_CACHE_TTL_MS,
+        });
+    }
+
+    return article;
 }
 
 export async function fetchStockOverview(

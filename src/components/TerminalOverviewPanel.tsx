@@ -19,6 +19,7 @@ export interface TerminalOverviewPanelProps {
     livePrice: number | null;
     language: Language;
     onOpenNewsTab: () => void;
+    onSelectNews?: (item: StockNewsItem) => void;
     onRetry: () => void;
 }
 
@@ -62,6 +63,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
     livePrice,
     language,
     onOpenNewsTab,
+    onSelectNews,
     onRetry,
 }) => {
     const t = translations[language];
@@ -301,7 +303,12 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                     type="button"
                     className="terminal-flash-news"
                     data-testid="terminal-flash-news"
-                    onClick={onOpenNewsTab}
+                    onClick={() => {
+                        onOpenNewsTab();
+                        if (onSelectNews) {
+                            onSelectNews(latestNews);
+                        }
+                    }}
                 >
                     <Zap size={13} className="flash-bolt-icon" aria-hidden="true" />
                     <span className="flash-news-text">

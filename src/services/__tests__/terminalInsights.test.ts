@@ -7,13 +7,17 @@ import {
     computeBeta1Y,
     decodeHtmlEntities,
     dedupeAndSortNews,
+    fetchNewsArticle,
     fetchStockNews,
     fetchStockOverview,
     formatBannerNewsTimestamp,
     formatCompactMetric,
+    parseArticleHtml,
     parseFundamentalsTimeseries,
     parseRssNewsXml,
+    parseTradingViewNews,
     parseYahooSearchNews,
+    resolveTradingViewNewsSymbol,
 } from '../terminalInsights';
 
 describe('terminalInsights service', () => {
@@ -421,5 +425,194 @@ describe('terminalInsights service', () => {
         const news = await fetchStockNews('NVDA', { language: 'en' });
         expect(fetchMock).toHaveBeenCalled();
         expect(news.some((n) => n.title === 'Fallback Proxy Headline')).toBe(true);
+    });
+
+    it('resolves TradingView symbols across US exchanges, TW, Crypto, and Indices cleanly', () => {
+        expect(resolveTradingViewNewsSymbol('NVDA', 'NMS')).toBe('NASDAQ:NVDA');
+        expect(resolveTradingViewNewsSymbol('NVDA', 'NASDAQ')).toBe('NASDAQ:NVDA');
+        expect(resolveTradingViewNewsSymbol('TSM', 'NYQ')).toBe('NYSE:TSM');
+        expect(resolveTradingViewNewsSymbol('BRK-B', 'NYSE')).toBe('NYSE:BRK.B');
+        expect(resolveTradingViewNewsSymbol('SPY', 'PCX')).toBe('AMEX:SPY');
+        expect(resolveTradingViewNewsSymbol('2330.TW')).toBe('TWSE:2330');
+        expect(resolveTradingViewNewsSymbol('6488.TWO')).toBe('TPEX:6488');
+        expect(resolveTradingViewNewsSymbol('BTC-USD')).toBe('CRYPTO:BTCUSD');
+        expect(resolveTradingViewNewsSymbol('^GSPC')).toBe('SP:SPX');
+        expect(resolveTradingViewNewsSymbol('^TWII')).toBe('TWSE:TAIEX');
+        expect(resolveTradingViewNewsSymbol('NVDA')).toBeNull();
+    });
+
+    it('parses TradingView news items and avoids broken Yahoo /m/ links when deduplicating', async () => {
+        const tvItems = parseTradingViewNews({
+            items: [
+                {
+                    id: 'gelonghui:1',
+                    title: '英偉達發表新一代晶片架構',
+                    published: 1797347380,
+                    urgency: 1,
+                    is_flash: true,
+                    paywall: false,
+                    link: 'https://www.gelonghui.com/news/5378791',
+                    storyPath: '/news/gelonghui:1/',
+                    provider: { name: 'Gelonghui' },
+                    relatedSymbols: [{ symbol: 'NASDAQ:NVDA' }, { symbol: 'TWSE:2330' }],
+                },
+                {
+                    id: 'reuters:1',
+                    title: 'Reuters AI Supply Chain Report',
+                    published: 1797340000,
+                    paywall: true,
+                    permission: 'headline',
+                    storyPath: '/news/reuters.com,2026:1/',
+                    provider: { name: 'Reuters' },
+                },
+            ],
+        }, 'zh');
+
+        expect(tvItems).toHaveLength(2);
+        expect(tvItems[0]).toMatchObject({
+            source: 'tradingview',
+            isFlash: true,
+            storyUrl: 'https://tw.tradingview.com/news/gelonghui:1/',
+            link: 'https://www.gelonghui.com/news/5378791',
+            relatedTickers: ['NVDA', '2330.TW'],
+        });
+        expect(tvItems[0].isPaywall).toBeUndefined();
+        expect(tvItems[1]).toMatchObject({
+            source: 'tradingview',
+            isPaywall: true,
+            link: 'https://tw.tradingview.com/news/reuters.com,2026:1/',
+        });
+
+        // Deduplicating broken Yahoo /m/ search link against Yahoo RSS keeps working URL + real publisher
+        const deduped = dedupeAndSortNews([
+            {
+                id: 'ys-broken',
+                title: '輝達投資AI新創細節曝光',
+                link: 'https://finance.yahoo.com/m/abc-123/nvidia-deal.html',
+                publisher: '鉅亨網',
+                publishedAt: 1797350000 * 1000,
+                relatedTickers: ['NVDA'],
+                source: 'yahoo-search',
+            },
+            {
+                id: 'yr-working',
+                title: '輝達投資AI新創細節曝光',
+                link: 'https://tw.stock.yahoo.com/news/nvidia-deal-123.html',
+                publisher: 'Yahoo Finance',
+                publishedAt: 1797350000 * 1000,
+                summary: '完整 RSS 摘要內容說明黃仁勳擴大生態圈。',
+                source: 'yahoo-rss',
+            },
+        ]);
+
+        expect(deduped).toHaveLength(1);
+        expect(deduped[0].link).toBe('https://tw.stock.yahoo.com/news/nvidia-deal-123.html');
+        expect(deduped[0].publisher).toBe('鉅亨網');
+        expect(deduped[0].relatedTickers).toEqual(['NVDA']);
+
+        // Hybrid fetchStockNews integrates TradingView feed for resolved US exchange
+        vi.spyOn(proxy, 'fetchViaProxy').mockImplementation(async (url: string) => {
+            if (url.includes('news-mediator.tradingview.com')) {
+                return new Response(JSON.stringify({
+                    items: [
+                        {
+                            id: 'tv-nvda-hybrid',
+                            title: '格隆匯快訊：輝達擴大雲端合作',
+                            published: 1797360000,
+                            is_flash: true,
+                            link: 'https://www.gelonghui.com/live/999',
+                            storyPath: '/news/gelonghui:999/',
+                            provider: { name: 'Gelonghui' },
+                        },
+                    ],
+                }), { status: 200 });
+            }
+            if (url.includes('/v1/finance/search')) {
+                return new Response(JSON.stringify({ quotes: [{ symbol: 'NVDA', exchange: 'NMS' }], news: [] }), { status: 200 });
+            }
+            return new Response('<rss><channel></channel></rss>', { status: 200 });
+        });
+
+        const hybrid = await fetchStockNews('NVDA', { language: 'zh', forceRefresh: true });
+        expect(hybrid.some((n) => n.id === 'tradingview:tv-nvda-hybrid' && n.isFlash)).toBe(true);
+    });
+
+    it('extracts clean article paragraphs from TradingView, Yahoo TW, and handles paywall/404 fallbacks', async () => {
+        const tvHtml = `<html><body><article>
+          <div class="body-123">
+            <div class="symbolsContainer-abc"><a>NVDA</a></div>
+            <p><span>美股異動｜輝達早盤震盪走穩。</span></p>
+            <p><span>法人指出資料中心需求仍然強勁，新一代架構出貨符合預期。</span></p>
+          </div>
+          <div data-qa-id="news-tags-list"><a>Gelonghui</a><a>半導體</a></div>
+        </article></body></html>`;
+        const tvParsed = parseArticleHtml(tvHtml, 'https://tw.tradingview.com/news/gelonghui:1/', '其他標題');
+        expect(tvParsed.paragraphs).toEqual([
+            '美股異動｜輝達早盤震盪走穩。',
+            '法人指出資料中心需求仍然強勁，新一代架構出貨符合預期。',
+        ]);
+        expect(tvParsed.tags).toEqual(['Gelonghui', '半導體']);
+        expect(tvParsed.isPaywallExcerpt).toBeUndefined();
+
+        const tvPaywallHtml = `<html><head><script type="application/ld+json">{"@type":"NewsArticle","description":"路透社報導摘要：供應鏈持續觀察明年資本支出。"}</script></head><body><article></article></body></html>`;
+        const tvPaywallParsed = parseArticleHtml(tvPaywallHtml, 'https://tw.tradingview.com/news/reuters:1/');
+        expect(tvPaywallParsed.paragraphs).toEqual(['路透社報導摘要：供應鏈持續觀察明年資本支出。']);
+        expect(tvPaywallParsed.isPaywallExcerpt).toBe(true);
+
+        const yahooHtml = `<html><body><article>
+          <div data-component="blocks"><figure><img src="https://s.yimg.com/hero.jpg" /></figure></div>
+          <div data-component="blocks">
+            <p>加入為 Google 偏好來源</p>
+            <p>台積電亞利桑那新廠良率突破預期，帶動供應鏈受惠。</p>
+            <p>相關股票 2330.TW</p>
+            <p>外資最新報告預估全年資本支出將維持高檔水準。</p>
+          </div>
+        </article></body></html>`;
+        const yhParsed = parseArticleHtml(yahooHtml, 'https://tw.stock.yahoo.com/news/tsmc.html');
+        expect(yhParsed.imageUrl).toBe('https://s.yimg.com/hero.jpg');
+        expect(yhParsed.paragraphs).toEqual([
+            '台積電亞利桑那新廠良率突破預期，帶動供應鏈受惠。',
+            '外資最新報告預估全年資本支出將維持高檔水準。',
+        ]);
+
+        // fetchNewsArticle fetches storyUrl, parses & caches, and bypasses broken /m/ URLs
+        const spy = vi.spyOn(proxy, 'fetchViaProxy').mockResolvedValue(new Response(tvHtml, { status: 200 }));
+        const article = await fetchNewsArticle({
+            id: 'tradingview:gelonghui:1',
+            title: '測試標題',
+            link: 'https://www.gelonghui.com/news/5378791',
+            storyUrl: 'https://tw.tradingview.com/news/gelonghui:1/',
+            publisher: 'Gelonghui',
+            publishedAt: Date.now(),
+            source: 'tradingview',
+        });
+        expect(article.paragraphs).toHaveLength(2);
+        expect(spy).toHaveBeenCalledTimes(1);
+
+        // Cache hit avoids redundant fetch
+        await fetchNewsArticle({
+            id: 'tradingview:gelonghui:1',
+            title: '測試標題',
+            link: 'https://www.gelonghui.com/news/5378791',
+            storyUrl: 'https://tw.tradingview.com/news/gelonghui:1/',
+            publisher: 'Gelonghui',
+            publishedAt: Date.now(),
+            source: 'tradingview',
+        });
+        expect(spy).toHaveBeenCalledTimes(1);
+
+        // Broken Yahoo /m/ skips network fetch and falls back to summary
+        const brokenArticle = await fetchNewsArticle({
+            id: 'ys:broken',
+            title: '斷連新聞',
+            link: 'https://finance.yahoo.com/m/broken-id/story.html',
+            publisher: 'Reuters',
+            publishedAt: Date.now(),
+            summary: '這是原本抓到的摘要內容。',
+            source: 'yahoo-search',
+        });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(brokenArticle.paragraphs).toEqual(['這是原本抓到的摘要內容。']);
+        expect(brokenArticle.isPaywallExcerpt).toBe(true);
     });
 });

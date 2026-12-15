@@ -12,13 +12,24 @@ const SAMPLE_ITEMS: StockNewsItem[] = [
         publishedAt: Date.now() - 15 * 60_000,
         summary: 'SRAM儲存頻寬大幅提升。',
         relatedTickers: ['2330.TW', 'TSM'],
-        source: 'yahoo-search',
+        isFlash: true,
+        source: 'yahoo-rss',
+    },
+    {
+        id: 'n2',
+        title: 'Reuters AI Chip Update',
+        link: 'https://tw.tradingview.com/news/reuters:2/',
+        publisher: 'Reuters',
+        publishedAt: Date.now() - 30 * 60_000,
+        isPaywall: true,
+        source: 'tradingview',
     },
 ];
 
 describe('TerminalNewsPanel', () => {
-    it('renders external news cards with target=_blank and safe rel attributes', () => {
+    it('renders clickable news cards that invoke onSelectNews instead of leaving the app', () => {
         const onRefresh = vi.fn();
+        const onSelectNews = vi.fn();
         render(
             <TerminalNewsPanel
                 symbol="2330.TW"
@@ -27,16 +38,21 @@ describe('TerminalNewsPanel', () => {
                 error={null}
                 language="zh"
                 onRefresh={onRefresh}
+                onSelectNews={onSelectNews}
             />,
         );
 
-        const card = screen.getByTestId('terminal-news-item');
-        expect(card).toHaveAttribute('href', 'https://tw.stock.yahoo.com/news/tsmc-cowos.html');
-        expect(card).toHaveAttribute('target', '_blank');
-        expect(card).toHaveAttribute('rel', 'noopener noreferrer');
-        expect(card).toHaveTextContent('台積電2029先進封裝路線圖拆解');
-        expect(card).toHaveTextContent('Yahoo財經');
-        expect(card).toHaveTextContent('TSM');
+        const cards = screen.getAllByTestId('terminal-news-item');
+        expect(cards).toHaveLength(2);
+        expect(cards[0].tagName).toBe('BUTTON');
+        expect(cards[0]).toHaveTextContent('台積電2029先進封裝路線圖拆解');
+        expect(cards[0]).toHaveTextContent('Yahoo財經');
+        expect(cards[0]).toHaveTextContent('TSM');
+        expect(cards[1]).toHaveTextContent('摘要');
+
+        fireEvent.click(cards[0]);
+        expect(onSelectNews).toHaveBeenCalledTimes(1);
+        expect(onSelectNews).toHaveBeenCalledWith(SAMPLE_ITEMS[0]);
 
         fireEvent.click(screen.getByTestId('news-refresh-btn'));
         expect(onRefresh).toHaveBeenCalledTimes(1);
@@ -44,6 +60,7 @@ describe('TerminalNewsPanel', () => {
 
     it('renders empty state and error retry cleanly', () => {
         const onRefresh = vi.fn();
+        const onSelectNews = vi.fn();
         const { rerender } = render(
             <TerminalNewsPanel
                 symbol="NVDA"
@@ -52,6 +69,7 @@ describe('TerminalNewsPanel', () => {
                 error={null}
                 language="en"
                 onRefresh={onRefresh}
+                onSelectNews={onSelectNews}
             />,
         );
         expect(screen.getByTestId('terminal-news-empty')).toBeInTheDocument();
@@ -64,6 +82,7 @@ describe('TerminalNewsPanel', () => {
                 error="Feed offline"
                 language="en"
                 onRefresh={onRefresh}
+                onSelectNews={onSelectNews}
             />,
         );
         fireEvent.click(screen.getByTestId('news-retry-btn'));

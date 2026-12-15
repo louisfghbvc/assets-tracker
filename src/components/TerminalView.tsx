@@ -4,6 +4,7 @@ import { Eye, EyeOff, Moon, RefreshCw, Search, SlidersHorizontal, Star, Sun, X }
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
 import { TerminalNewsPanel } from './TerminalNewsPanel';
+import { TerminalNewsReaderModal } from './TerminalNewsReaderModal';
 import { TerminalOverviewPanel } from './TerminalOverviewPanel';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
@@ -193,6 +194,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [newsItems, setNewsItems] = useState<StockNewsItem[]>([]);
     const [newsLoading, setNewsLoading] = useState<boolean>(false);
     const [newsError, setNewsError] = useState<string | null>(null);
+    const [selectedNewsItem, setSelectedNewsItem] = useState<StockNewsItem | null>(null);
     const [insightsNonce, setInsightsNonce] = useState<number>(0);
     const forceInsightsRefreshRef = useRef<boolean>(false);
 
@@ -709,6 +711,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
         setOverviewError(null);
         setNewsItems([]);
         setNewsError(null);
+        setSelectedNewsItem(null);
     }, [activeSymbol]);
 
     // Lazy-fetch overview & news ONLY when Overview or News sub-view is active
@@ -746,6 +749,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
             fetchStockNews(currentSymbolKey, {
                 language,
                 displayName: displayName !== currentSymbolKey ? displayName : undefined,
+                exchange: overviewData?.exchangeLabel,
                 forceRefresh,
             })
                 .then((items) => {
@@ -1167,6 +1171,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     livePrice={displayedRegularPrice}
                     language={language}
                     onOpenNewsTab={() => setActiveSubView('news')}
+                    onSelectNews={(item) => setSelectedNewsItem(item)}
                     onRetry={handleRefreshInsights}
                 />
             )}
@@ -1179,8 +1184,20 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     error={newsError}
                     language={language}
                     onRefresh={handleRefreshInsights}
+                    onSelectNews={(item) => setSelectedNewsItem(item)}
                 />
             )}
+
+            <TerminalNewsReaderModal
+                item={selectedNewsItem}
+                activeSymbol={currentSymbolKey}
+                language={language}
+                onClose={() => setSelectedNewsItem(null)}
+                onSelectSymbol={(sym) => {
+                    setSelectedNewsItem(null);
+                    selectSymbol(sym);
+                }}
+            />
 
             {/* Indicator & Display Parameter Drawer */}
             <TerminalSettingsDrawer

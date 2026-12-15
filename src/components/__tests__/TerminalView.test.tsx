@@ -676,12 +676,17 @@ describe('TerminalView', () => {
             {
                 id: 'n-nvda-1',
                 title: 'Nvidia Blackwell Demand Surges',
-                link: 'https://finance.yahoo.com/news/blackwell.html',
+                link: 'https://tw.stock.yahoo.com/news/blackwell.html',
                 publisher: 'Reuters',
                 publishedAt: Date.now() - 600_000,
-                source: 'yahoo-search',
+                source: 'yahoo-rss',
             },
         ]);
+        vi.spyOn(terminalInsights, 'fetchNewsArticle').mockResolvedValue({
+            url: 'https://tw.stock.yahoo.com/news/blackwell.html',
+            paragraphs: ['Blackwell GPU demand continues to outpace supply across hyperscalers.'],
+            fetchedAt: Date.now(),
+        });
 
         render(<TerminalView holdings={HOLDINGS} initialSymbol="NVDA" language="zh" hideValues={false} />);
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
@@ -698,10 +703,17 @@ describe('TerminalView', () => {
         expect(screen.getByTestId('terminal-exchange-label')).toHaveTextContent('NASDAQ');
         expect(screen.getByTestId('terminal-flash-news')).toHaveTextContent('Nvidia Blackwell Demand Surges');
 
-        // Click flash news banner -> navigates to News tab
-        fireEvent.click(screen.getByTestId('terminal-flash-news'));
+        // Navigate directly to News tab and click an article to open the in-app reader sheet
+        fireEvent.click(screen.getByTestId('terminal-view-tab-news'));
         await waitFor(() => expect(screen.getByTestId('terminal-news-panel')).toBeInTheDocument());
         expect(screen.getByTestId('terminal-news-item')).toHaveTextContent('Nvidia Blackwell Demand Surges');
+
+        fireEvent.click(screen.getByTestId('terminal-news-item'));
+        await waitFor(() => expect(screen.getByTestId('news-reader-body')).toBeInTheDocument());
+        expect(screen.getByTestId('news-reader-body')).toHaveTextContent('Blackwell GPU demand continues to outpace supply');
+
+        fireEvent.click(screen.getByTestId('news-reader-back'));
+        await waitFor(() => expect(screen.queryByTestId('news-reader-modal')).toBeNull());
 
         // Switch back to Chart -> Chart stage restored seamlessly
         fireEvent.click(screen.getByTestId('terminal-view-tab-chart'));
