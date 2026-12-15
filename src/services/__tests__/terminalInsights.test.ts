@@ -14,6 +14,7 @@ import {
     formatCompactMetric,
     parseArticleHtml,
     parseFundamentalsTimeseries,
+    parseJinaReaderMarkdown,
     parseRssNewsXml,
     parseTradingViewNews,
     parseYahooSearchNews,
@@ -609,5 +610,95 @@ describe('terminalInsights service', () => {
         expect(spy).toHaveBeenCalledTimes(1);
         expect(brokenArticle.paragraphs).toEqual(['這是原本抓到的摘要內容。']);
         expect(brokenArticle.isPaywallExcerpt).toBe(true);
+
+        // TradingView strips generic promo image even when og:image is present
+        const tvWithPromoImg = `<html><head><meta property="og:image" content="https://s3.tradingview.com/promo-news.png" /><script type="application/ld+json">{"@type":"NewsArticle","image":"https://s3.tradingview.com/promo-news.png"}</script></head><body><article><div class="body-1"><p>輝達股價持續受關注。</p></div></article></body></html>`;
+        expect(parseArticleHtml(tvWithPromoImg, 'https://tw.tradingview.com/news/gelonghui:2/').imageUrl).toBeUndefined();
+    });
+
+    it('matches Yahoo Search publisher to Yahoo RSS by UUID, drops unmatched 404 /m/ links, and falls back to Jina Reader for Yahoo articles', async () => {
+        const deduped = dedupeAndSortNews([
+            {
+                id: 'yahoo-search:uuid-123',
+                uuid: 'uuid-123',
+                title: '輝達最新快訊（Search截斷標題...）',
+                link: 'https://finance.yahoo.com/m/uuid-123/story.html',
+                publisher: '鉅亨網',
+                publishedAt: 1797360000 * 1000,
+                relatedTickers: ['NVDA'],
+                source: 'yahoo-search',
+            },
+            {
+                id: 'yahoo-rss:uuid-123',
+                uuid: 'uuid-123',
+                title: '完全不同的 RSS 標題也不影響 UUID 配對',
+                link: 'https://tw.stock.yahoo.com/news/nvda-story-123.html?.tsrc=rss',
+                publisher: 'Yahoo Finance',
+                publishedAt: 1797360000 * 1000,
+                summary: '摘要內容',
+                source: 'yahoo-rss',
+            },
+            {
+                id: 'yahoo-search:unmatched-broken',
+                uuid: 'uuid-404',
+                title: '孤立的失效 /m/ 連結會被移除',
+                link: 'https://finance.yahoo.com/m/uuid-404/broken.html',
+                publisher: 'Moneydj',
+                publishedAt: 1797365000 * 1000,
+                source: 'yahoo-search',
+            },
+        ]);
+
+        expect(deduped).toHaveLength(1);
+        expect(deduped[0].link).toBe('https://tw.stock.yahoo.com/news/nvda-story-123.html?.tsrc=rss');
+        expect(deduped[0].publisher).toBe('鉅亨網');
+        expect(deduped[0].relatedTickers).toEqual(['NVDA']);
+
+        const jinaParagraphs = parseJinaReaderMarkdown(`Title: 輝達財報深度解析
+
+Markdown Content:
+鉅亨網編譯段智恆
+2026年12月15日週二 上午11:20
+![hero](https://s.yimg.com/hero.jpg)
+據《巴隆周刊》報導，輝達在資料中心 GPU 市佔與生態系投資持續擴張，帶動長期算力需求。
+
+廣告
+
+分析師指出，亞馬遜與 Meta 等雲端巨頭仍將採購新一代架構晶片，營收動能可望延續至明年。
+
+## 延伸閱讀
+* [這段延伸閱讀不該出現](https://tw.stock.yahoo.com/other)
+`, '輝達財報深度解析');
+
+        expect(jinaParagraphs).toEqual([
+            '據《巴隆周刊》報導，輝達在資料中心 GPU 市佔與生態系投資持續擴張，帶動長期算力需求。',
+            '分析師指出，亞馬遜與 Meta 等雲端巨頭仍將採購新一代架構晶片，營收動能可望延續至明年。',
+        ]);
+
+        // fetchNewsArticle falls back to r.jina.ai when proxy HTML fails
+        vi.spyOn(proxy, 'fetchTextWithFallback').mockResolvedValue({ text: null });
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(`Markdown Content:
+據外媒最新報導，台積電先進製程產能利用率維持高檔，訂單能見度延伸至明年下半年。
+
+法人進一步分析，AI 伺服器與高效能運算需求仍是主要成長引擎。`, { status: 200 }),
+        );
+
+        const article = await fetchNewsArticle({
+            id: 'yr:jina-test',
+            title: '台積電先進製程動能強勁',
+            link: 'https://tw.stock.yahoo.com/news/tsmc-jina-123.html?.tsrc=rss',
+            publisher: '鉅亨網',
+            publishedAt: Date.now(),
+            summary: '短摘要',
+            source: 'yahoo-rss',
+        });
+
+        expect(fetchMock).toHaveBeenCalledWith(
+            'https://r.jina.ai/https://tw.stock.yahoo.com/news/tsmc-jina-123.html',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        );
+        expect(article.paragraphs).toHaveLength(2);
+        expect(article.isPaywallExcerpt).toBeUndefined();
     });
 });

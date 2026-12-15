@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FC } from 'react';
+import { useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronLeft, ExternalLink, Share2, Zap } from 'lucide-react';
 import { AssetLogo } from './AssetLogo';
@@ -29,8 +29,8 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
     const t = translations[language];
     const [article, setArticle] = useState<StockNewsArticle | null>(null);
     const [loading, setLoading] = useState<boolean>(false);
-    const [imageFailed, setImageFailed] = useState<boolean>(false);
     const [copied, setCopied] = useState<boolean>(false);
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
     useEffect(() => {
         if (!item) {
@@ -42,7 +42,6 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
         let cancelled = false;
         setLoading(true);
         setArticle(null);
-        setImageFailed(false);
         setCopied(false);
 
         fetchNewsArticle(item)
@@ -168,11 +167,21 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
                 className="news-reader-sheet"
                 data-testid="news-reader-modal"
                 onClick={(e) => e.stopPropagation()}
+                onTouchStart={(e) => {
+                    if (e.touches.length !== 1) return;
+                    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                }}
+                onTouchEnd={(e) => {
+                    const start = touchStartRef.current;
+                    touchStartRef.current = null;
+                    if (!start || e.changedTouches.length !== 1) return;
+                    const dx = e.changedTouches[0].clientX - start.x;
+                    const dy = Math.abs(e.changedTouches[0].clientY - start.y);
+                    if (dx > 75 && dx > dy * 1.5) {
+                        onClose();
+                    }
+                }}
             >
-                <div className="news-reader-grab-wrap" aria-hidden="true">
-                    <span className="news-reader-grab" />
-                </div>
-
                 <header className="news-reader-topbar">
                     <button
                         type="button"
@@ -275,17 +284,6 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
                         </div>
                     )}
 
-                    {!loading && article?.imageUrl && !imageFailed && (
-                        <figure className="news-reader-figure">
-                            <img
-                                src={article.imageUrl}
-                                alt=""
-                                className="news-reader-hero-img"
-                                onError={() => setImageFailed(true)}
-                            />
-                        </figure>
-                    )}
-
                     {!loading && paragraphs.length > 0 && (
                         <div className="news-reader-body" data-testid="news-reader-body">
                             {paragraphs.map((para, idx) => (
@@ -322,15 +320,26 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
                                 </span>
                             ))}
                         </div>
-                        <a
-                            href={item.link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="news-reader-source-link"
-                        >
-                            <span>{t.terminalNewsSourceLink}</span>
-                            <ExternalLink size={12} aria-hidden="true" />
-                        </a>
+                        <div className="news-reader-footer-bar">
+                            <button
+                                type="button"
+                                className="news-reader-footer-back-btn"
+                                data-testid="news-reader-footer-back"
+                                onClick={onClose}
+                            >
+                                <ChevronLeft size={15} aria-hidden="true" />
+                                <span>{t.terminalNewsBack}</span>
+                            </button>
+                            <a
+                                href={item.link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="news-reader-source-link"
+                            >
+                                <span>{t.terminalNewsSourceLink}</span>
+                                <ExternalLink size={12} aria-hidden="true" />
+                            </a>
+                        </div>
                     </footer>
                 </div>
             </div>

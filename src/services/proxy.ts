@@ -76,7 +76,7 @@ async function readResponseText(response: Response): Promise<string | null> {
 }
 
 function isRateLimitedBody(text: string): boolean {
-    return text.includes('Too many requests') || text.includes('rate limit');
+    return text.length < 2000 && (text.includes('Too many requests') || text.includes('rate limit'));
 }
 
 function isUpstreamAuthJson(json: any): boolean {

@@ -5,6 +5,7 @@ export type AssetKind = 'equity' | 'etf' | 'index' | 'crypto';
 
 export interface StockNewsItem {
     id: string;
+    uuid?: string;
     title: string;
     link: string;
     storyUrl?: string;
@@ -327,10 +328,12 @@ export function parseRssNewsXml(xml: string, source: 'yahoo-rss' | 'google-rss')
         }
 
         const guidTag = extractXmlTag(block, 'guid');
-        const id = guidTag?.value ? `${source}:${guidTag.value}` : `${source}:${rawLink}`;
+        const guidVal = guidTag?.value ? cleanPlainText(guidTag.value) : '';
+        const id = guidVal ? `${source}:${guidVal}` : `${source}:${rawLink}`;
 
         items.push({
             id,
+            ...(source === 'yahoo-rss' && guidVal ? { uuid: guidVal } : {}),
             title,
             link: rawLink,
             publisher,
@@ -362,9 +365,11 @@ export function parseYahooSearchNews(json: any): StockNewsItem[] {
         const relatedTickers = Array.isArray(raw.relatedTickers)
             ? raw.relatedTickers.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 5)
             : undefined;
+        const uuidVal = typeof raw.uuid === 'string' ? raw.uuid.trim() : '';
 
         out.push({
-            id: typeof raw.uuid === 'string' && raw.uuid ? `yahoo-search:${raw.uuid}` : `yahoo-search:${link}`,
+            id: uuidVal ? `yahoo-search:${uuidVal}` : `yahoo-search:${link}`,
+            ...(uuidVal ? { uuid: uuidVal } : {}),
             title,
             link,
             publisher,
@@ -555,14 +560,18 @@ export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockN
     if (!Array.isArray(items) || items.length === 0) return [];
 
     const accepted: StockNewsItem[] = [];
+    const seenUuid = new Map<string, number>();
     const seenUrl = new Map<string, number>();
     const seenTitle = new Map<string, number>();
 
     for (const item of items) {
         if (!item?.title || !item?.link || !isSafeHttpUrl(item.link)) continue;
+        const uuidKey = item.uuid ? item.uuid.trim().toLowerCase() : '';
         const urlKey = normalizeUrlKey(item.link);
         const titleKey = normalizeTitleKey(item.title);
-        const existingIdx = seenUrl.get(urlKey) ?? (titleKey ? seenTitle.get(titleKey) : undefined);
+        const existingIdx = (uuidKey ? seenUuid.get(uuidKey) : undefined)
+            ?? seenUrl.get(urlKey)
+            ?? (titleKey ? seenTitle.get(titleKey) : undefined);
 
         if (existingIdx !== undefined) {
             const existing = accepted[existingIdx];
@@ -579,6 +588,7 @@ export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockN
 
             accepted[existingIdx] = {
                 ...winner,
+                ...(winner.uuid || loser.uuid ? { uuid: winner.uuid ?? loser.uuid } : {}),
                 link: bestLink,
                 publisher: bestPublisher,
                 publishedAt: Math.max(winner.publishedAt, loser.publishedAt),
@@ -593,16 +603,20 @@ export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockN
                     : {}),
                 ...(winner.isFlash || loser.isFlash ? { isFlash: true } : {}),
             };
+            if (uuidKey && !seenUuid.has(uuidKey)) seenUuid.set(uuidKey, existingIdx);
+            seenUrl.set(normalizeUrlKey(bestLink), existingIdx);
             continue;
         }
 
         const idx = accepted.length;
         accepted.push(item);
+        if (uuidKey) seenUuid.set(uuidKey, idx);
         seenUrl.set(urlKey, idx);
         if (titleKey) seenTitle.set(titleKey, idx);
     }
 
     return accepted
+        .filter((item) => !isBrokenYahooRedirectLink(item.link))
         .sort((a, b) => b.publishedAt - a.publishedAt)
         .slice(0, maxItems);
 }
@@ -790,9 +804,14 @@ export function formatBannerNewsTimestamp(timestampMs: number, language: 'zh' | 
     return `${hh}:${mm} · ${dateStr}`;
 }
 
-async function fetchTextViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<string | null> {
+async function fetchTextViaProxy(
+    url: string,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    fallbackTimeoutMs?: number,
+): Promise<string | null> {
     const { text } = await fetchTextWithFallback(url, {
         timeoutMs,
+        ...(fallbackTimeoutMs ? { fallbackTimeoutMs } : {}),
         workerFetch: async (targetUrl, ms) => ({ response: await fetchViaProxy(targetUrl, ms) }),
     });
     return text;
@@ -1076,7 +1095,7 @@ export async function fetchStockNews(
     return combined;
 }
 
-const YAHOO_BOILERPLATE_RE = /^(加入為\s*Google|將\s*Yahoo\s*加入\s*Google|將\s*Yahoo\s*設為首選|相關股票|延伸閱讀|更多報導|看更多相關新聞|下載\s*Yahoo|點我加入|更多鉅亨報導|原始文章)/i;
+const YAHOO_BOILERPLATE_RE = /^(加入為\s*Google|將\s*Yahoo\s*加入\s*Google|將\s*Yahoo\s*設為首選|相關股票|相關新聞|更多\s*Yahoo\s*奇摩股市新聞|延伸閱讀|更多報導|看更多相關新聞|看更多|下載\s*Yahoo|點我加入|更多鉅亨報導|原始文章|廣告$)/i;
 
 function extractJsonLdArticle(doc: Document): { articleBody?: string; description?: string; imageUrl?: string } {
     const scripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
@@ -1195,6 +1214,7 @@ export function parseArticleHtml(
     let isPaywallExcerpt = false;
 
     if (hostname.endsWith('tradingview.com')) {
+        imageUrl = undefined;
         const tagSeen = new Set<string>();
         doc.querySelectorAll('[data-qa-id="news-tags-list"] a').forEach((a) => {
             const t = cleanPlainText(a.textContent || '');
@@ -1302,8 +1322,85 @@ export function parseArticleHtml(
     };
 }
 
+function cleanArticleFetchUrl(rawUrl: string): string {
+    try {
+        const u = new URL(rawUrl);
+        const params = new URLSearchParams(u.search);
+        let changed = false;
+        for (const key of Array.from(params.keys())) {
+            if (key === '.tsrc' || key === 'guccounter' || key.startsWith('utm_')) {
+                params.delete(key);
+                changed = true;
+            }
+        }
+        if (!changed) return rawUrl;
+        u.search = params.toString();
+        return u.toString();
+    } catch {
+        return rawUrl;
+    }
+}
+
+export function parseJinaReaderMarkdown(markdown: string, headline?: string): string[] {
+    if (!markdown || typeof markdown !== 'string') return [];
+    const markerIdx = markdown.indexOf('Markdown Content:');
+    const bodySlice = markerIdx >= 0
+        ? markdown.slice(markerIdx + 'Markdown Content:'.length)
+        : markdown;
+
+    const headlineKey = headline ? normalizeTitleKey(headline) : '';
+    const paragraphs: string[] = [];
+    const seen = new Set<string>();
+
+    for (const rawLine of bodySlice.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) continue;
+        if (/^#{1,6}\s*(延伸閱讀|相關新聞|熱門新聞|推薦閱讀|看更多|Related|More\s+from)/i.test(trimmed)) {
+            break;
+        }
+        if (
+            trimmed.startsWith('![')
+            || trimmed.startsWith('#')
+            || /^[*\-•]\s+/.test(trimmed)
+            || /^[-=*_]{3,}$/.test(trimmed)
+            || /^\[[^\]]*\]\([^)]*\)$/.test(trimmed)
+            || /^(Title|URL Source|Published Time|Markdown Content):/i.test(trimmed)
+            || /^\d{4}年\d{1,2}月\d{1,2}日/.test(trimmed)
+            || YAHOO_BOILERPLATE_RE.test(trimmed)
+        ) {
+            continue;
+        }
+
+        const plain = trimmed
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/\*\*([^*]+)\*\*/g, '$1');
+        const cleaned = cleanPlainText(plain);
+        if (!cleaned || YAHOO_BOILERPLATE_RE.test(cleaned)) continue;
+        const hasCjk = /[\u4e00-\u9fff]/.test(cleaned);
+        pushCleanParagraph(paragraphs, seen, cleaned, headlineKey, hasCjk ? 12 : 25);
+    }
+
+    return paragraphs;
+}
+
+async function fetchViaJinaReader(url: string, timeoutMs = 10_000): Promise<string | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(`https://r.jina.ai/${url}`, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        return await res.text();
+    } catch {
+        clearTimeout(timer);
+        return null;
+    }
+}
+
 export async function fetchNewsArticle(item: StockNewsItem): Promise<StockNewsArticle> {
-    const primaryUrl = item.storyUrl && isSafeHttpUrl(item.storyUrl) ? item.storyUrl.trim() : item.link.trim();
+    const rawPrimary = item.storyUrl && isSafeHttpUrl(item.storyUrl) ? item.storyUrl.trim() : item.link.trim();
+    const primaryUrl = cleanArticleFetchUrl(rawPrimary);
     const cached = articleCache.get(primaryUrl);
     if (cached && cached.expiresAt > Date.now()) {
         return cached.value;
@@ -1319,17 +1416,34 @@ export async function fetchNewsArticle(item: StockNewsItem): Promise<StockNewsAr
     }
 
     let usedUrl = primaryUrl;
-    let html = await fetchTextViaProxy(primaryUrl, 8_000);
-    if (!html && item.storyUrl && item.link !== item.storyUrl && isSafeHttpUrl(item.link) && !isBrokenYahooRedirectLink(item.link)) {
-        usedUrl = item.link.trim();
-        html = await fetchTextViaProxy(usedUrl, 8_000);
+    let html = await fetchTextViaProxy(primaryUrl, 10_000, 7_000);
+    const cleanedAltLink = cleanArticleFetchUrl(item.link || '');
+    if (!html && item.storyUrl && cleanedAltLink !== primaryUrl && isSafeHttpUrl(cleanedAltLink) && !isBrokenYahooRedirectLink(cleanedAltLink)) {
+        usedUrl = cleanedAltLink;
+        html = await fetchTextViaProxy(usedUrl, 10_000, 7_000);
     }
 
     const parsed = html ? parseArticleHtml(html, usedUrl, item.title) : { paragraphs: [] };
-    const paragraphs = parsed.paragraphs.length > 0
-        ? parsed.paragraphs
-        : (item.summary ? [item.summary] : []);
-    const isPaywallExcerpt = Boolean(parsed.isPaywallExcerpt || (item.isPaywall && paragraphs.length <= 1));
+    let paragraphs = parsed.paragraphs;
+    let isPaywallExcerpt = Boolean(parsed.isPaywallExcerpt);
+
+    if (paragraphs.length === 0 && !item.isPaywall) {
+        const jinaMd = await fetchViaJinaReader(usedUrl, 10_000);
+        if (jinaMd) {
+            const jinaParagraphs = parseJinaReaderMarkdown(jinaMd, item.title);
+            if (jinaParagraphs.length > 0) {
+                paragraphs = jinaParagraphs;
+                isPaywallExcerpt = false;
+            }
+        }
+    }
+
+    if (paragraphs.length === 0 && item.summary) {
+        paragraphs = [item.summary];
+        isPaywallExcerpt = true;
+    } else if (item.isPaywall && paragraphs.length <= 1) {
+        isPaywallExcerpt = true;
+    }
 
     const article: StockNewsArticle = {
         url: item.link || usedUrl,

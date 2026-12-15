@@ -21,13 +21,14 @@ describe('TerminalNewsReaderModal', () => {
         vi.restoreAllMocks();
     });
 
-    it('renders full inline article paragraphs, ticker pills, and footer tags cleanly', async () => {
+    it('renders full inline article paragraphs without cover image, supports footer back and swipe-right close', async () => {
         vi.spyOn(terminalInsights, 'fetchNewsArticle').mockResolvedValue({
             url: 'https://www.gelonghui.com/news/5378791',
             paragraphs: [
                 '英偉達 (NVDA.US) 跌 1.3%，最低觸及 122.02 美元。',
                 '多家大行下調對英偉達的目標價，分析師持續關注雲端客戶資本支出。',
             ],
+            imageUrl: 'https://s3.tradingview.com/promo-news.png',
             tags: ['Gelonghui', '半導體'],
             fetchedAt: Date.now(),
         });
@@ -51,6 +52,7 @@ describe('TerminalNewsReaderModal', () => {
         expect(screen.getByTestId('news-reader-title')).toHaveTextContent('美股異動｜英偉達跌超1%');
         expect(screen.getByTestId('news-reader-body')).toHaveTextContent('最低觸及 122.02 美元');
         expect(screen.getByTestId('news-reader-body')).toHaveTextContent('多家大行下調對英偉達的目標價');
+        expect(document.querySelector('.news-reader-hero-img')).toBeNull();
         expect(screen.queryByTestId('news-reader-fallback-notice')).toBeNull();
 
         fireEvent.click(screen.getByTestId('news-reader-ticker-TSM'));
@@ -59,8 +61,16 @@ describe('TerminalNewsReaderModal', () => {
         fireEvent.click(screen.getByTestId('news-reader-back'));
         expect(onClose).toHaveBeenCalledTimes(1);
 
-        fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.click(screen.getByTestId('news-reader-footer-back'));
         expect(onClose).toHaveBeenCalledTimes(2);
+
+        const sheet = screen.getByTestId('news-reader-modal');
+        fireEvent.touchStart(sheet, { touches: [{ clientX: 20, clientY: 200 }] });
+        fireEvent.touchEnd(sheet, { changedTouches: [{ clientX: 160, clientY: 210 }] });
+        expect(onClose).toHaveBeenCalledTimes(3);
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(onClose).toHaveBeenCalledTimes(4);
     });
 
     it('renders safe excerpt fallback notice and original link CTA for paywalled articles', async () => {
