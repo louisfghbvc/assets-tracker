@@ -468,7 +468,7 @@ describe('terminalInsights service', () => {
             ],
         }, 'zh');
 
-        expect(tvItems).toHaveLength(2);
+        expect(tvItems).toHaveLength(1);
         expect(tvItems[0]).toMatchObject({
             source: 'tradingview',
             isFlash: true,
@@ -477,11 +477,6 @@ describe('terminalInsights service', () => {
             relatedTickers: ['NVDA', '2330.TW'],
         });
         expect(tvItems[0].isPaywall).toBeUndefined();
-        expect(tvItems[1]).toMatchObject({
-            source: 'tradingview',
-            isPaywall: true,
-            link: 'https://tw.tradingview.com/news/reuters.com,2026:1/',
-        });
 
         // Deduplicating broken Yahoo /m/ search link against Yahoo RSS keeps working URL + real publisher
         const deduped = dedupeAndSortNews([

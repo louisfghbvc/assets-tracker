@@ -461,6 +461,7 @@ export function parseTradingViewNews(json: any, language: 'zh' | 'en'): StockNew
 
     for (const raw of rawItems) {
         if (!raw || typeof raw !== 'object') continue;
+        if (raw.paywall || raw.permission === 'headline') continue;
         const title = cleanPlainText(typeof raw.title === 'string' ? raw.title : '');
         if (!title) continue;
 
@@ -550,7 +551,7 @@ function isGenericPublisher(publisher: string): boolean {
     return !publisher || publisher === 'Yahoo Finance' || publisher === 'Google News' || publisher === 'TradingView';
 }
 
-export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 25): StockNewsItem[] {
+export function dedupeAndSortNews(items: StockNewsItem[], maxItems = 20): StockNewsItem[] {
     if (!Array.isArray(items) || items.length === 0) return [];
 
     const accepted: StockNewsItem[] = [];
@@ -1022,7 +1023,7 @@ export async function fetchStockNews(
         }
     }
 
-    let combined = dedupeAndSortNews(collected, 25);
+    let combined = dedupeAndSortNews(collected, 20);
 
     // Supplement with Google News RSS and English Yahoo Search if local results are sparse
     if (combined.length < 5) {
@@ -1061,7 +1062,7 @@ export async function fetchStockNews(
                 collected.push(...r.value);
             }
         }
-        combined = dedupeAndSortNews(collected, 25);
+        combined = dedupeAndSortNews(collected, 20);
     }
 
     if (!networkSucceeded && combined.length === 0) {
