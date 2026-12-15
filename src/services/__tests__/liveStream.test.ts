@@ -5,15 +5,18 @@ import {
     BINANCE_WS_BASE,
     YAHOO_WS_URL,
     decodeYahooPricingData,
+    fetchTaiwanLiveQuotes,
     fetchTwseMisQuotes,
     parseBinanceCombinedMessage,
     parseBinanceMiniTicker,
     parseTwseMisResponse,
+    parseYahooTwQuotesResponse,
     resolveLiveStreamSource,
     subscribeLiveQuotes,
     subscribeMultiLiveQuotes,
     toBinanceStreamPair,
     toTwseMisExCh,
+    TWSE_MIS_POLL_INTERVAL_MS,
     type LiveStreamSource,
     type LiveStreamState,
     type LiveTick,
@@ -307,12 +310,93 @@ describe('liveStream service', () => {
             expect(fetched[0]).toMatchObject({ symbol: '6488.TW', price: 464, source: 'twse-mis' });
         });
 
+        it('parses Yahoo TW 0-delay stockList quotes, remaps OTC symbols, and falls back to TWSE MIS on failure', async () => {
+            expect(TWSE_MIS_POLL_INTERVAL_MS).toBe(3_000);
+
+            const parsed = parseYahooTwQuotesResponse([
+                {
+                    symbol: '2330.TW',
+                    price: { raw: '2005' },
+                    change: { raw: '-45' },
+                    changePercent: '-2.20%',
+                    regularMarketPreviousClose: { raw: '2050' },
+                    volume: '17038000',
+                    regularMarketTime: '2026-12-15T03:01:39Z',
+                },
+                {
+                    symbol: '6488.TWO',
+                    price: { raw: '474' },
+                    regularMarketPreviousClose: { raw: '491' },
+                    volume: '3642000',
+                },
+                {
+                    symbol: '^TWII',
+                    price: { raw: '36230.15' },
+                    change: { raw: '-798.02' },
+                    changePercent: '-2.16%',
+                    volume: '5781702000',
+                },
+                { symbol: 'INVALID.TW', price: { raw: '0' } },
+            ]);
+
+            expect(parsed).toHaveLength(3);
+            expect(parsed[0]).toMatchObject({
+                symbol: '2330.TW',
+                price: 2005,
+                change: -45,
+                changePercent: -2.2,
+                dayVolume: 17038000,
+                source: 'twse-mis',
+            });
+            expect(parsed[1].change).toBe(-17);
+            expect(parsed[1].changePercent).toBeCloseTo((-17 / 491) * 100, 4);
+            expect(parsed[2]).toMatchObject({ symbol: '^TWII', price: 36230.15, source: 'twse-mis' });
+
+            // Primary Yahoo TW resolves in 1 proxy call & remaps 6488.TWO back to requested 6488.TW
+            const proxySpy = vi.spyOn(proxy, 'fetchViaProxy').mockImplementation(async (url) => {
+                if (url.includes('tw.stock.yahoo.com')) {
+                    return new Response(
+                        JSON.stringify([
+                            { symbol: '2330.TW', price: { raw: '2005' }, change: { raw: '-45' }, changePercent: '-2.20%' },
+                            { symbol: '6488.TWO', price: { raw: '474' }, change: { raw: '-17' }, changePercent: '-3.46%' },
+                        ]),
+                    );
+                }
+                return null;
+            });
+
+            const livePrimary = await fetchTaiwanLiveQuotes(['2330.TW', '6488.TW']);
+            expect(proxySpy).toHaveBeenCalledTimes(1);
+            expect(livePrimary.map((t) => [t.symbol, t.price])).toEqual([
+                ['2330.TW', 2005],
+                ['6488.TW', 474],
+            ]);
+
+            // When Yahoo TW fails, falls back transparently to TWSE MIS
+            proxySpy.mockReset().mockImplementation(async (url) => {
+                if (url.includes('mis.twse.com.tw')) {
+                    return new Response(
+                        JSON.stringify({
+                            msgArray: [{ c: '2330', ex: 'tse', z: '2010', y: '2050', v: '18000' }],
+                        }),
+                    );
+                }
+                return null;
+            });
+
+            const fallbackTicks = await fetchTaiwanLiveQuotes(['2330.TW']);
+            expect(proxySpy).toHaveBeenCalledTimes(2);
+            expect(fallbackTicks).toHaveLength(1);
+            expect(fallbackTicks[0]).toMatchObject({ symbol: '2330.TW', price: 2010, source: 'twse-mis' });
+        });
+
         it('resolves optimal stream source per market', () => {
             expect(resolveLiveStreamSource('BTC-USD')).toBe('binance-ws');
             expect(resolveLiveStreamSource('2330.TW')).toBe('twse-mis');
             expect(resolveLiveStreamSource('6488.TWO')).toBe('twse-mis');
+            expect(resolveLiveStreamSource('^TWII')).toBe('twse-mis');
+            expect(resolveLiveStreamSource('^TWOII')).toBe('twse-mis');
             expect(resolveLiveStreamSource('NVDA')).toBe('yahoo-ws');
-            expect(resolveLiveStreamSource('^TWII')).toBe('yahoo-ws');
             expect(resolveLiveStreamSource('')).toBe('polling');
         });
     });
@@ -433,15 +517,15 @@ describe('liveStream service', () => {
             handle.close();
         });
 
-        it('polls TWSE MIS for TW symbols and falls back after consecutive empty responses', async () => {
+        it('polls TW live feed for TW symbols and falls back after consecutive empty responses', async () => {
             vi.useFakeTimers();
             const proxySpy = vi
                 .spyOn(proxy, 'fetchViaProxy')
                 .mockResolvedValueOnce(
                     new Response(
-                        JSON.stringify({
-                            msgArray: [{ c: '2330', ex: 'tse', z: '2055', y: '2010', v: '1200', tlong: '1797226200000' }],
-                        }),
+                        JSON.stringify([
+                            { symbol: '2330.TW', price: { raw: '2055' }, change: { raw: '45' }, changePercent: '+2.24%' },
+                        ]),
                     ),
                 )
                 .mockResolvedValue(null);
@@ -462,7 +546,7 @@ describe('liveStream service', () => {
             expect(ticks[0].price).toBe(2055);
             expect(states).toContainEqual(['live', 'twse-mis']);
 
-            // Next 2 consecutive nulls -> fallback
+            // Next 2 consecutive failures -> fallback
             await vi.advanceTimersByTimeAsync(1000);
             await vi.advanceTimersByTimeAsync(1000);
             await vi.waitFor(() => expect(states[states.length - 1]).toEqual(['fallback', 'polling']));
@@ -476,19 +560,19 @@ describe('liveStream service', () => {
             handle.close();
         });
 
-        it('auto-recovers TWSE MIS back to live after transient fallback once recovery interval elapses', async () => {
+        it('auto-recovers TW live feed back to live after transient fallback once recovery interval elapses', async () => {
             vi.useFakeTimers();
             const recoveredResponse = new Response(
                 JSON.stringify({
                     msgArray: [{ c: '2330', ex: 'tse', z: '-', b: '2005.00_', y: '2050.00', v: '1500' }],
                 }),
             );
-            const proxySpy = vi
-                .spyOn(proxy, 'fetchViaProxy')
-                .mockResolvedValueOnce(null)
-                .mockResolvedValueOnce(null)
-                .mockResolvedValueOnce(recoveredResponse)
-                .mockResolvedValue(null);
+            let failPolls = true;
+            const proxySpy = vi.spyOn(proxy, 'fetchViaProxy').mockImplementation(async (url) => {
+                if (failPolls) return null;
+                if (url.includes('mis.twse.com.tw')) return recoveredResponse.clone();
+                return null;
+            });
 
             const states: Array<[LiveStreamState, LiveStreamSource]> = [];
             const ticks: LiveTick[] = [];
@@ -510,7 +594,8 @@ describe('liveStream service', () => {
             await vi.advanceTimersByTimeAsync(5000);
             expect(proxySpy).toHaveBeenCalledTimes(callsAtFallback);
 
-            // Recovery probe runs at twseRecoveryIntervalMs and restores live state
+            // Recovery probe runs at twseRecoveryIntervalMs and restores live state (even via MIS fallback)
+            failPolls = false;
             await vi.advanceTimersByTimeAsync(5000);
             await vi.waitFor(() => expect(ticks).toHaveLength(1));
             expect(ticks[0]).toMatchObject({ symbol: '2330.TW', price: 2005, source: 'twse-mis' });
@@ -586,15 +671,13 @@ describe('liveStream service', () => {
             ).toBeNull();
         });
 
-        it('partitions multi-market watchlist across Yahoo WS, Binance combined WS, and batched TWSE MIS', async () => {
+        it('partitions multi-market watchlist across Yahoo WS, Binance combined WS, and batched TW live feed', async () => {
             vi.useFakeTimers();
             const proxySpy = vi.spyOn(proxy, 'fetchViaProxy').mockResolvedValue(
                 new Response(
-                    JSON.stringify({
-                        msgArray: [
-                            { c: '2330', ex: 'tse', z: '2055.0', y: '2010.0', v: '5000', tlong: '1797226200000' },
-                        ],
-                    }),
+                    JSON.stringify([
+                        { symbol: '2330.TW', price: { raw: '2055' }, change: { raw: '45' }, changePercent: '+2.24%', volume: '5000000' },
+                    ]),
                 ),
             );
 

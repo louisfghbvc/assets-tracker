@@ -36,7 +36,7 @@ export function getMarketSessionState(
         return 'always';
     }
 
-    if (market === 'TW' || sym === '^TWII' || sym.endsWith('.TW') || sym.endsWith('.TWO')) {
+    if (market === 'TW' || sym === '^TWII' || sym === '^TWOII' || sym.endsWith('.TW') || sym.endsWith('.TWO')) {
         const { isWeekday, minutes } = getLocalMarketClock(now, 'Asia/Taipei');
         if (!isWeekday) return 'closed';
         return minutes >= 9 * 60 && minutes <= 13 * 60 + 35 ? 'open' : 'closed';

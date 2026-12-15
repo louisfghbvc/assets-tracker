@@ -37,7 +37,8 @@ export interface LiveStreamHandle {
 export const YAHOO_WS_URL = 'wss://streamer.finance.yahoo.com/';
 export const BINANCE_WS_BASE = 'wss://stream.binance.com:9443/ws';
 export const BINANCE_COMBINED_WS_BASE = 'wss://stream.binance.com:9443/stream?streams=';
-export const TWSE_MIS_POLL_INTERVAL_MS = 5_000;
+export const YAHOO_TW_STOCK_LIST_BASE = 'https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList;autoRefresh=1;symbols=';
+export const TWSE_MIS_POLL_INTERVAL_MS = 3_000;
 export const TWSE_MIS_RECOVERY_INTERVAL_MS = 15_000;
 export const RECONNECT_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -375,11 +376,153 @@ export async function fetchTwseMisQuotes(symbols: string[]): Promise<LiveTick[]>
     return batchResults.flat();
 }
 
+export function isTaiwanLiveSymbol(symbol: string): boolean {
+    const upper = symbol.trim().toUpperCase();
+    if (!upper) return false;
+    return /\.(TW|TWO)$/i.test(upper) || upper === '^TWII' || upper === '^TWOII';
+}
+
+export function parseYahooTwQuotesResponse(data: unknown): LiveTick[] {
+    if (!Array.isArray(data)) return [];
+
+    const ticks: LiveTick[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const entry of data) {
+        if (!entry || typeof entry !== 'object') continue;
+        const item = entry as Record<string, unknown>;
+
+        const symbol = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
+        if (!symbol) continue;
+
+        const rawPrice = item.price && typeof item.price === 'object'
+            ? (item.price as Record<string, unknown>).raw
+            : item.price;
+        const price = Number(rawPrice);
+        if (!Number.isFinite(price) || price <= 0) continue;
+
+        const codeMatch = /^([A-Z0-9]+)\.(TW|TWO)$/i.exec(symbol);
+        const dedupeKey = codeMatch ? codeMatch[1] : symbol;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+
+        const rawPrevClose = item.regularMarketPreviousClose && typeof item.regularMarketPreviousClose === 'object'
+            ? (item.regularMarketPreviousClose as Record<string, unknown>).raw
+            : item.regularMarketPreviousClose;
+        const prevClose = Number(rawPrevClose);
+
+        const rawChange = item.change && typeof item.change === 'object'
+            ? (item.change as Record<string, unknown>).raw
+            : item.change;
+        let change: number | undefined;
+        const parsedChange = Number(rawChange);
+        if (Number.isFinite(parsedChange)) {
+            change = parsedChange;
+        } else if (Number.isFinite(prevClose) && prevClose > 0) {
+            change = price - prevClose;
+        }
+
+        let changePercent: number | undefined;
+        if (typeof item.changePercent === 'string') {
+            const pct = Number(item.changePercent.replace(/[%\s+]/g, ''));
+            if (Number.isFinite(pct)) {
+                changePercent = pct;
+            }
+        } else if (typeof item.changePercent === 'number' && Number.isFinite(item.changePercent)) {
+            changePercent = item.changePercent;
+        }
+        if (changePercent === undefined && change !== undefined && Number.isFinite(prevClose) && prevClose > 0) {
+            changePercent = (change / prevClose) * 100;
+        }
+
+        const vol = Number(item.volume);
+        const dayVolume = Number.isFinite(vol) && vol >= 0 ? vol : undefined;
+
+        const parsedTime = typeof item.regularMarketTime === 'string'
+            ? Date.parse(item.regularMarketTime)
+            : typeof item.regularMarketTime === 'number'
+                ? (item.regularMarketTime < 1e12 ? item.regularMarketTime * 1000 : item.regularMarketTime)
+                : NaN;
+        const timestampMs = Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : Date.now();
+
+        ticks.push({
+            symbol,
+            price,
+            ...(change !== undefined ? { change } : {}),
+            ...(changePercent !== undefined ? { changePercent } : {}),
+            timestampMs,
+            ...(dayVolume !== undefined ? { dayVolume } : {}),
+            session: 'regular',
+            source: 'twse-mis',
+        });
+    }
+
+    return ticks;
+}
+
+export async function fetchYahooTwQuotes(symbols: string[]): Promise<LiveTick[]> {
+    const exactRequested = new Map<string, string>();
+    const codeToRequested = new Map<string, string>();
+    const validSymbols: string[] = [];
+
+    for (const rawSym of symbols) {
+        const trimmed = rawSym.trim();
+        const upper = trimmed.toUpperCase();
+        if (!upper || !isTaiwanLiveSymbol(upper) || exactRequested.has(upper)) continue;
+        exactRequested.set(upper, trimmed);
+        const match = /^([A-Z0-9]+)\.(TW|TWO)$/.exec(upper);
+        if (match && !codeToRequested.has(match[1])) {
+            codeToRequested.set(match[1], trimmed);
+        }
+        validSymbols.push(trimmed);
+    }
+    if (validSymbols.length === 0) return [];
+
+    const BATCH_SIZE = 30;
+    const batches: string[][] = [];
+    for (let i = 0; i < validSymbols.length; i += BATCH_SIZE) {
+        batches.push(validSymbols.slice(i, i + BATCH_SIZE));
+    }
+
+    const batchResults = await Promise.all(batches.map(async (batch) => {
+        const url = `${YAHOO_TW_STOCK_LIST_BASE}${encodeURIComponent(batch.join(','))}?_=${Date.now()}`;
+        const response = await fetchViaProxy(url, 5000);
+        if (!response) return [] as LiveTick[];
+
+        try {
+            const json: unknown = await response.json();
+            return parseYahooTwQuotesResponse(json).map((tick) => {
+                const tickUpper = tick.symbol.toUpperCase();
+                let canonical = exactRequested.get(tickUpper);
+                if (!canonical) {
+                    const match = /^([A-Z0-9]+)\.(TW|TWO)$/.exec(tickUpper);
+                    if (match) {
+                        canonical = codeToRequested.get(match[1]);
+                    }
+                }
+                return canonical ? { ...tick, symbol: canonical } : tick;
+            });
+        } catch {
+            return [] as LiveTick[];
+        }
+    }));
+
+    return batchResults.flat();
+}
+
+export async function fetchTaiwanLiveQuotes(symbols: string[]): Promise<LiveTick[]> {
+    const yahooTicks = await fetchYahooTwQuotes(symbols);
+    if (yahooTicks.length > 0) {
+        return yahooTicks;
+    }
+    return fetchTwseMisQuotes(symbols);
+}
+
 export function resolveLiveStreamSource(symbol: string): LiveStreamSource {
     const trimmed = symbol.trim();
     if (!trimmed) return 'polling';
     if (toBinanceStreamPair(trimmed)) return 'binance-ws';
-    if (/\.(TW|TWO)$/i.test(trimmed)) return 'twse-mis';
+    if (isTaiwanLiveSymbol(trimmed)) return 'twse-mis';
     return 'yahoo-ws';
 }
 
@@ -624,7 +767,7 @@ export function subscribeLiveQuotes(
 
             let matched: LiveTick | undefined;
             try {
-                const ticks = await fetchTwseMisQuotes([trimmedSymbol]);
+                const ticks = await fetchTaiwanLiveQuotes([trimmedSymbol]);
                 if (closed || isDocumentHidden() || connGen !== myGen) return;
                 matched = ticks.find((t) => t.symbol.toUpperCase() === trimmedSymbol.toUpperCase()) ?? ticks[0];
             } catch {
@@ -823,7 +966,7 @@ export function subscribeMultiLiveQuotes(
         const pair = toBinanceStreamPair(sym);
         if (pair) {
             binancePairToSymbol.set(pair, sym);
-        } else if (/\.(TW|TWO)$/i.test(sym)) {
+        } else if (isTaiwanLiveSymbol(sym)) {
             twSymbols.push(sym);
         } else {
             yahooSymbols.push(sym);
@@ -1140,7 +1283,7 @@ export function subscribeMultiLiveQuotes(
 
             let ticks: LiveTick[] = [];
             try {
-                ticks = await fetchTwseMisQuotes(twSymbols);
+                ticks = await fetchTaiwanLiveQuotes(twSymbols);
             } catch {
                 ticks = [];
             }
