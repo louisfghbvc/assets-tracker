@@ -382,6 +382,135 @@ export function parseYahooSearchNews(json: any): StockNewsItem[] {
     return out;
 }
 
+const YAHOO_TW_META_NOISE_RE = /^(發起對話|廣告|\d+\s*則留言)$/i;
+
+function parseYahooTwTimestamp(
+    li: Element,
+    link: string,
+    index: number,
+    nowMs: number,
+): number {
+    const timeDt = li.querySelector('time')?.getAttribute('datetime');
+    if (timeDt) {
+        const parsed = Date.parse(timeDt);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+
+    const leafTexts = Array.from(li.querySelectorAll('span, div, time'))
+        .filter((el) => el.children.length === 0 && !el.closest('h3, p, button'))
+        .map((el) => cleanPlainText(el.textContent || ''))
+        .filter(Boolean);
+
+    for (const txt of leafTexts) {
+        if (/^剛剛$/.test(txt)) return nowMs;
+        const minM = txt.match(/^(\d+)\s*分鐘前$/);
+        if (minM) return Math.max(0, nowMs - Number(minM[1]) * 60_000);
+        const hrM = txt.match(/^(\d+)\s*小時前$/);
+        if (hrM) return Math.max(0, nowMs - Number(hrM[1]) * 3_600_000);
+        const dayM = txt.match(/^(\d+)\s*天前$/);
+        if (dayM) return Math.max(0, nowMs - Number(dayM[1]) * 86_400_000);
+        const dateM = txt.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/);
+        if (dateM) return Date.UTC(Number(dateM[1]), Number(dateM[2]) - 1, Number(dateM[3]));
+    }
+
+    // Fallback for desktop HTML cards without relative text: infer recent UTC time from HHMMSSxxx suffix
+    const slugMatch = link.match(/-(\d{2})(\d{2})(\d{2})\d{3}\.html/i);
+    if (slugMatch) {
+        const hh = Number(slugMatch[1]);
+        const mm = Number(slugMatch[2]);
+        const ss = Number(slugMatch[3]);
+        if (hh <= 23 && mm <= 59 && ss <= 59) {
+            const d = new Date(nowMs);
+            let ts = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hh, mm, ss);
+            if (ts > nowMs + 5 * 60_000) ts -= 86_400_000;
+            return Math.max(0, ts);
+        }
+    }
+
+    return Math.max(0, nowMs - (index + 1) * 180_000);
+}
+
+function isYahooTwTimeToken(text: string): boolean {
+    return /^剛剛$/.test(text)
+        || /^\d+\s*(分鐘前|小時前|天前|則留言)$/.test(text)
+        || /^\d{4}年\d{1,2}月\d{1,2}日$/.test(text);
+}
+
+export function parseYahooTwNewsPage(html: string, nowMs = Date.now()): StockNewsItem[] {
+    if (!html || typeof html !== 'string' || typeof DOMParser === 'undefined') return [];
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const cards = Array.from(doc.querySelectorAll('li[data-test-locator="stream-item"], li.js-stream-content'));
+    if (cards.length === 0) return [];
+
+    const out: StockNewsItem[] = [];
+    const seenUrls = new Set<string>();
+
+    cards.forEach((li, idx) => {
+        const anchor = Array.from(li.querySelectorAll('a[href*="/news/"]'))
+            .find((el) => /\/news\/.+\.html/i.test(el.getAttribute('href') || ''));
+        if (!anchor) return;
+
+        let link = (anchor.getAttribute('href') || '').trim();
+        if (link.startsWith('/')) {
+            link = `https://tw.stock.yahoo.com${link}`;
+        }
+        if (!isSafeHttpUrl(link)) return;
+
+        const urlKey = normalizeUrlKey(link);
+        if (seenUrls.has(urlKey)) return;
+
+        const title = cleanPlainText(li.querySelector('h3')?.textContent || anchor.textContent || '');
+        if (!title || title.length < 4) return;
+
+        seenUrls.add(urlKey);
+        const uuid = anchor.getAttribute('data-uuid')?.trim() || undefined;
+        const publishedAt = parseYahooTwTimestamp(li, link, idx, nowMs);
+
+        const pText = cleanPlainText(li.querySelector('p')?.textContent || '');
+        const metaCandidates = Array.from(li.querySelectorAll('span, div'))
+            .filter((el) => el.children.length === 0 && !el.closest('h3, p, button'))
+            .map((el) => cleanPlainText(el.textContent || ''))
+            .filter((t) => (
+                t.length >= 2
+                && t.length <= 28
+                && !YAHOO_TW_META_NOISE_RE.test(t)
+                && !isYahooTwTimeToken(t)
+            ));
+
+        let publisher = 'Yahoo股市';
+        let summary: string | undefined;
+
+        if (pText && (pText.length > 20 || /[。，！？]/.test(pText))) {
+            summary = pText.length > 400 ? `${pText.slice(0, 397)}...` : pText;
+            if (metaCandidates[0]) publisher = metaCandidates[0];
+        } else if (
+            pText
+            && pText.length >= 2
+            && pText.length <= 24
+            && !YAHOO_TW_META_NOISE_RE.test(pText)
+            && !isYahooTwTimeToken(pText)
+        ) {
+            publisher = pText;
+        } else if (metaCandidates[0]) {
+            publisher = metaCandidates[0];
+        }
+
+        out.push({
+            id: uuid ? `yahoo-tw:${uuid}` : `yahoo-tw:${link}`,
+            ...(uuid ? { uuid } : {}),
+            title,
+            link,
+            publisher,
+            publishedAt,
+            ...(summary ? { summary } : {}),
+            source: 'yahoo-rss',
+        });
+    });
+
+    return out;
+}
+
 const TV_INDEX_MAP: Record<string, string> = {
     '^GSPC': 'SP:SPX',
     '^IXIC': 'NASDAQ:IXIC',
@@ -997,6 +1126,11 @@ export async function fetchStockNews(
 
     const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=15&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
     const rssUrl = `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encSym}&region=${regionParam}&lang=${langParam}`;
+    const isTwStock = sym.endsWith('.TW') || sym.endsWith('.TWO');
+    const twRssUrl = isTwStock ? `https://tw.stock.yahoo.com/rss?s=${encSym}` : null;
+    const twNewsPageUrl = (language === 'zh' || isTwStock) && !sym.startsWith('^')
+        ? `https://tw.stock.yahoo.com/quote/${encSym}/news`
+        : null;
 
     let networkSucceeded = false;
     const collected: StockNewsItem[] = [];
@@ -1010,9 +1144,11 @@ export async function fetchStockNews(
 
     const initialTvSym = resolveTradingViewNewsSymbol(sym, options?.exchange);
 
-    const [searchRes, rssRes, tvInitialRes] = await Promise.allSettled([
+    const [searchRes, rssRes, twRssRes, twPageRes, tvInitialRes] = await Promise.allSettled([
         fetchJsonViaProxy(searchUrl),
         fetchTextViaProxy(rssUrl),
+        twRssUrl ? fetchTextViaProxy(twRssUrl) : Promise.resolve<string | null>(null),
+        twNewsPageUrl ? fetchTextViaProxy(twNewsPageUrl, 8_000) : Promise.resolve<string | null>(null),
         initialTvSym ? fetchTvNewsBySymbol(initialTvSym) : Promise.resolve<StockNewsItem[]>([]),
     ]);
 
@@ -1023,6 +1159,15 @@ export async function fetchStockNews(
     if (rssRes.status === 'fulfilled' && rssRes.value !== null) {
         networkSucceeded = true;
         collected.push(...parseRssNewsXml(rssRes.value, 'yahoo-rss'));
+    }
+    if (twRssRes.status === 'fulfilled' && twRssRes.value !== null) {
+        networkSucceeded = true;
+        collected.push(...parseRssNewsXml(twRssRes.value, 'yahoo-rss'));
+    }
+    if (twPageRes.status === 'fulfilled' && twPageRes.value) {
+        const twPageItems = parseYahooTwNewsPage(twPageRes.value);
+        if (twPageItems.length > 0) networkSucceeded = true;
+        collected.push(...twPageItems);
     }
     if (tvInitialRes.status === 'fulfilled' && tvInitialRes.value.length > 0) {
         collected.push(...tvInitialRes.value);

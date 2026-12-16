@@ -18,6 +18,7 @@ import {
     parseRssNewsXml,
     parseTradingViewNews,
     parseYahooSearchNews,
+    parseYahooTwNewsPage,
     resolveTradingViewNewsSymbol,
 } from '../terminalInsights';
 
@@ -700,5 +701,107 @@ Markdown Content:
         );
         expect(article.paragraphs).toHaveLength(2);
         expect(article.isPaywallExcerpt).toBeUndefined();
+    });
+
+    it('parses mobile and desktop Yahoo TW quote news HTML and keeps Yahoo articles when feeds.finance.yahoo.com returns 429', async () => {
+        const nowMs = Date.parse('2026-12-16T10:00:00Z');
+        const mobileHtml = `<html><body><ul>
+          <li data-test-locator="stream-item">
+            <a data-uuid="uuid-mob-1" href="https://tw.stock.yahoo.com/news/nvidia-ai-093400123.html">
+              <h3>輝達資料中心出貨持續攀升</h3>
+            </a>
+            <p>EBC東森財經新聞</p>
+            <div><span>發起對話</span><span>26 分鐘前</span></div>
+          </li>
+          <li data-test-locator="stream-item">
+            <a data-uuid="uuid-mob-2" href="/news/relative-path-091000456.html">
+              <h3>台積電擴大美國園區投資規模</h3>
+            </a>
+            <p>中央社財經</p>
+            <div><span>1 小時前</span></div>
+          </li>
+        </ul></body></html>`;
+
+        const mobItems = parseYahooTwNewsPage(mobileHtml, nowMs);
+        expect(mobItems).toHaveLength(2);
+        expect(mobItems[0]).toMatchObject({
+            uuid: 'uuid-mob-1',
+            title: '輝達資料中心出貨持續攀升',
+            publisher: 'EBC東森財經新聞',
+            publishedAt: nowMs - 26 * 60_000,
+            source: 'yahoo-rss',
+        });
+        expect(mobItems[1]).toMatchObject({
+            uuid: 'uuid-mob-2',
+            link: 'https://tw.stock.yahoo.com/news/relative-path-091000456.html',
+            publisher: '中央社財經',
+            publishedAt: nowMs - 3_600_000,
+        });
+
+        const desktopHtml = `<html><body><ul>
+          <li class="js-stream-content">
+            <a href="https://tw.stock.yahoo.com/news/desktop-article-090000111.html">
+              <h3>分析師上調晶圓代工全年營收預測</h3>
+            </a>
+            <p>受惠先進製程急單挹注，外資上修全年營收與資本支出預估。</p>
+            <span>工商時報</span>
+          </li>
+        </ul></body></html>`;
+
+        const deskItems = parseYahooTwNewsPage(desktopHtml, nowMs);
+        expect(deskItems).toHaveLength(1);
+        expect(deskItems[0]).toMatchObject({
+            title: '分析師上調晶圓代工全年營收預測',
+            publisher: '工商時報',
+            summary: '受惠先進製程急單挹注，外資上修全年營收與資本支出預估。',
+        });
+
+        // Integration: feeds.finance.yahoo.com fails (simulating 429) -> Yahoo still works for both NVDA & 2330.TW
+        vi.spyOn(proxy, 'fetchTextWithFallback').mockImplementation(async (url: string) => {
+            if (url.includes('feeds.finance.yahoo.com')) {
+                return { text: null };
+            }
+            if (url.includes('query2.finance.yahoo.com/v1/finance/search')) {
+                return {
+                    text: JSON.stringify({
+                        quotes: [{ symbol: 'NVDA', exchange: 'NMS' }],
+                        news: [
+                            {
+                                uuid: 'uuid-mob-1',
+                                title: '輝達資料中心出貨持續攀升',
+                                link: 'https://finance.yahoo.com/m/uuid-mob-1/broken.html',
+                                publisher: '鉅亨網',
+                                providerPublishTime: Math.floor(nowMs / 1000) - 1200,
+                                relatedTickers: ['NVDA'],
+                            },
+                        ],
+                    }),
+                };
+            }
+            if (url.includes('tw.stock.yahoo.com/quote/NVDA/news')) {
+                return { text: mobileHtml };
+            }
+            if (url.includes('tw.stock.yahoo.com/rss?s=2330.TW')) {
+                return {
+                    text: `<rss version="2.0"><channel><item>
+                      <title><![CDATA[台積電先進製程需求旺]]></title>
+                      <link>https://tw.stock.yahoo.com/news/tsmc-tw-rss-092000123.html</link>
+                      <pubDate>Wed, 16 Dec 2026 09:20:00 GMT</pubDate>
+                      <description><![CDATA[產能利用率續維持高檔。]]></description>
+                    </item></channel></rss>`,
+                };
+            }
+            if (url.includes('news-mediator.tradingview.com')) {
+                return { text: JSON.stringify({ items: [] }) };
+            }
+            return { text: null };
+        });
+
+        const nvdaNews = await fetchStockNews('NVDA', { language: 'zh', forceRefresh: true });
+        expect(nvdaNews.some((n) => n.link === 'https://tw.stock.yahoo.com/news/nvidia-ai-093400123.html' && n.publisher === '鉅亨網' && n.relatedTickers?.[0] === 'NVDA')).toBe(true);
+        expect(nvdaNews.some((n) => n.link.includes('/m/'))).toBe(false);
+
+        const twNews = await fetchStockNews('2330.TW', { language: 'zh', forceRefresh: true });
+        expect(twNews.some((n) => n.link === 'https://tw.stock.yahoo.com/news/tsmc-tw-rss-092000123.html')).toBe(true);
     });
 });
