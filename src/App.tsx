@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, Fragment, lazy, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, Fragment, Suspense } from "react";
 import {
   TrendingUp,
   Wallet,
@@ -40,24 +40,29 @@ import { subscribeMultiLiveQuotes, type LiveStreamSource, type LiveStreamState, 
 import { AUTO_REFRESH_INTERVAL_MS, isMarketActiveForPolling } from "./utils/marketHours";
 import { loadTerminalPreferences, saveTerminalPreferences, symbolsMatch, toChartQuerySymbol } from "./services/terminalData";
 import { AssetLogo } from "./components/AssetLogo";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { WatchlistView } from "./components/WatchlistView";
+import { lazyWithRetry } from "./utils/lazyWithRetry";
 
-const AllocationPieChart = lazy(() =>
-  import("./components/AllocationPieChart").then((m) => ({ default: m.AllocationPieChart }))
+const AllocationPieChart = lazyWithRetry(
+  () => import("./components/AllocationPieChart").then((m) => ({ default: m.AllocationPieChart })),
+  "AllocationPieChart",
 );
-const PerformanceView = lazy(() =>
-  import("./components/PerformanceView").then((m) => ({ default: m.PerformanceView }))
+const PerformanceView = lazyWithRetry(
+  () => import("./components/PerformanceView").then((m) => ({ default: m.PerformanceView })),
+  "PerformanceView",
 );
-const TrendChart = lazy(() =>
-  import("./components/TrendChart").then((m) => ({ default: m.TrendChart }))
+const TrendChart = lazyWithRetry(
+  () => import("./components/TrendChart").then((m) => ({ default: m.TrendChart })),
+  "TrendChart",
 );
-const AnnualHeatmap = lazy(() =>
-  import("./components/AnnualHeatmap").then((m) => ({ default: m.AnnualHeatmap }))
+const AnnualHeatmap = lazyWithRetry(
+  () => import("./components/AnnualHeatmap").then((m) => ({ default: m.AnnualHeatmap })),
+  "AnnualHeatmap",
 );
-const TerminalView = lazy(() =>
-  import("./components/TerminalView").then((m) => ({ default: m.TerminalView }))
-);
-const WatchlistView = lazy(() =>
-  import("./components/WatchlistView").then((m) => ({ default: m.WatchlistView }))
+const TerminalView = lazyWithRetry(
+  () => import("./components/TerminalView").then((m) => ({ default: m.TerminalView })),
+  "TerminalView",
 );
 
 const COLORS = ["#3b82f6", "#6366f1", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#84cc16", "#06b6d4"];
@@ -1297,6 +1302,23 @@ function App() {
     setTerminalSymbol(null);
   }, []);
 
+  const closeTerminalDetail = useCallback(() => {
+    setIsTerminalDetailOpen(false);
+    if (terminalEntrySourceRef.current !== 'watchlist') {
+      setActiveTab(previousTabRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    const rootEl = document.getElementById('root');
+    if (!rootEl) return;
+    if (typeof rootEl.scrollTo === 'function') {
+      rootEl.scrollTo({ top: 0 });
+    } else {
+      rootEl.scrollTop = 0;
+    }
+  }, [activeTab, isTerminalDetailOpen]);
+
   // ---------------------------------------------------------
   // RENDER CONDITIONAL: LOGIN SCREEN vs APP
   // ---------------------------------------------------------
@@ -1962,12 +1984,18 @@ function App() {
 
               {(statsView === 'market' ? marketData.length : assetData.length) > 0 ? (
                 <div className="chart-wrapper">
-                  <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
-                    <AllocationPieChart
-                      data={statsView === 'market' ? marketData : assetData}
-                      colors={statsView === 'market' ? COLORS : assetColors}
-                    />
-                  </Suspense>
+                  <ErrorBoundary
+                    variant="panel"
+                    language={language}
+                    resetKeys={[activeTab, statsView]}
+                  >
+                    <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+                      <AllocationPieChart
+                        data={statsView === 'market' ? marketData : assetData}
+                        colors={statsView === 'market' ? COLORS : assetColors}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                   <div className="chart-center-label">
                     <p className="label">{t('total')}</p>
                     <p className="amount">${(totalBalance / 1000).toFixed(1)}k</p>
@@ -2061,23 +2089,29 @@ function App() {
                 </div>
               </div>
 
-              <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
-                <TrendChart
-                  data={filteredHistory}
-                  darkMode={true}
-                  mode={trendMode}
-                  language={language}
-                  hideValues={hideValues}
-                />
+              <ErrorBoundary
+                variant="panel"
+                language={language}
+                resetKeys={[activeTab, trendMode, trendRange]}
+              >
+                <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+                  <TrendChart
+                    data={filteredHistory}
+                    darkMode={true}
+                    mode={trendMode}
+                    language={language}
+                    hideValues={hideValues}
+                  />
 
-                <AnnualHeatmap
-                  data={history ?? []}
-                  language={language}
-                  hideValues={hideValues}
-                  selectedDate={selectedHeatmapDate}
-                  onSelectDate={handleSelectHeatmapDate}
-                />
-              </Suspense>
+                  <AnnualHeatmap
+                    data={history ?? []}
+                    language={language}
+                    hideValues={hideValues}
+                    selectedDate={selectedHeatmapDate}
+                    onSelectDate={handleSelectHeatmapDate}
+                  />
+                </Suspense>
+              </ErrorBoundary>
 
               {(() => {
                 const baseDisplayedHistory = filteredHistory.slice().reverse().slice(0, 15);
@@ -2193,7 +2227,13 @@ function App() {
 
       {/* Watchlist / Terminal Tab */}
       {activeTab === 'terminal' && !isTerminalDetailOpen && (
-        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+        <ErrorBoundary
+          variant="panel"
+          language={language}
+          resetKeys={[activeTab, isTerminalDetailOpen]}
+          onBack={() => setActiveTab('assets')}
+          backLabel={language === 'zh' ? '返回資產總覽' : 'Back to Assets'}
+        >
           <WatchlistView
             holdings={terminalHoldings}
             language={language}
@@ -2204,39 +2244,48 @@ function App() {
             }}
             onLivePriceUpdate={handleTerminalLivePrice}
           />
-        </Suspense>
+        </ErrorBoundary>
       )}
 
       {activeTab === 'terminal' && isTerminalDetailOpen && (
-        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
-          <TerminalView
-            holdings={terminalHoldings}
-            initialSymbol={terminalSymbol}
-            language={language}
-            hideValues={hideValues}
-            onInitialSymbolConsumed={handleInitialSymbolConsumed}
-            onClose={() => {
-              setIsTerminalDetailOpen(false);
-              if (terminalEntrySourceRef.current !== 'watchlist') {
-                setActiveTab(previousTabRef.current);
-              }
-            }}
-            onTogglePrivacy={() => setHideValues((v) => !v)}
-            onLivePriceUpdate={handleTerminalLivePrice}
-          />
-        </Suspense>
+        <ErrorBoundary
+          variant="panel"
+          language={language}
+          resetKeys={[activeTab, isTerminalDetailOpen, terminalSymbol]}
+          onBack={closeTerminalDetail}
+          backLabel={language === 'zh' ? '返回' : 'Back'}
+        >
+          <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+            <TerminalView
+              holdings={terminalHoldings}
+              initialSymbol={terminalSymbol}
+              language={language}
+              hideValues={hideValues}
+              onInitialSymbolConsumed={handleInitialSymbolConsumed}
+              onClose={closeTerminalDetail}
+              onTogglePrivacy={() => setHideValues((v) => !v)}
+              onLivePriceUpdate={handleTerminalLivePrice}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Performance Tab */}
       {activeTab === 'performance' && (effectiveAssets ?? assets) && (
-        <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
-          <PerformanceView
-            assets={(effectiveAssets ?? assets)!}
-            exchangeRate={exchangeRate}
-            language={language}
-            hideValues={hideValues}
-          />
-        </Suspense>
+        <ErrorBoundary
+          variant="panel"
+          language={language}
+          resetKeys={[activeTab]}
+        >
+          <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
+            <PerformanceView
+              assets={(effectiveAssets ?? assets)!}
+              exchangeRate={exchangeRate}
+              language={language}
+              hideValues={hideValues}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Modal */}

@@ -122,6 +122,7 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
     const [quotes, setQuotes] = useState<Record<string, WatchlistQuote>>(() => {
         const seeded: Record<string, WatchlistQuote> = {};
         for (const h of holdings) {
+            if (!h || typeof h.symbol !== 'string') continue;
             const sym = toChartQuerySymbol(h.symbol);
             if (sym && Number.isFinite(h.currentPrice) && h.currentPrice > 0) {
                 seeded[sym] = {
@@ -163,6 +164,7 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
         const bySymbol = new Map<string, MergedWatchlistEntry>();
 
         for (const h of holdings) {
+            if (!h || typeof h.symbol !== 'string') continue;
             const sym = toChartQuerySymbol(h.symbol);
             if (!sym) continue;
             const existing = bySymbol.get(sym);
@@ -265,6 +267,8 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                 }
                 return next;
             });
+        } catch {
+            // Non-blocking background quote refresh error
         } finally {
             if (force) setIsRefreshing(false);
         }
@@ -810,11 +814,13 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                                                     ? <Moon size={11} className="ext-session-icon overnight" fill="currentColor" />
                                                     : <Moon size={11} className="ext-session-icon post" />}
                                             <span className="watchlist-ext-price">{formatPrice(ext.price)}</span>
-                                            <span>
-                                                {ext.change > 0 ? '+' : ext.change < 0 ? '−' : ''}
-                                                {formatDiffValue(ext.change, ext.price)} ({ext.changePercent >= 0 ? '+' : ''}
-                                                {ext.changePercent.toFixed(2)}%)
-                                            </span>
+                                            {Number.isFinite(ext.change) && Number.isFinite(ext.changePercent) && (
+                                                <span>
+                                                    {ext.change > 0 ? '+' : ext.change < 0 ? '−' : ''}
+                                                    {formatDiffValue(ext.change, ext.price)} ({ext.changePercent >= 0 ? '+' : ''}
+                                                    {ext.changePercent.toFixed(2)}%)
+                                                </span>
+                                            )}
                                         </span>
                                     )}
                                 </div>

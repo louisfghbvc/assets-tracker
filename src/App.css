@@ -5748,6 +5748,117 @@ input:focus {
   }
 }
 
+/* ── ErrorBoundary Recovery UI ── */
+.error-boundary-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.error-boundary-container.fullscreen {
+  min-height: 100dvh;
+  width: 100%;
+  background: #0c0c0e;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.error-boundary-container.panel {
+  min-height: 260px;
+  width: 100%;
+  padding: 24px 16px;
+}
+
+.app-container.terminal-active.terminal-immersive .error-boundary-container.panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.error-boundary-card {
+  background: #14161d;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: 24px 20px;
+  max-width: 360px;
+  width: 100%;
+  text-align: center;
+  color: #f8fafc;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.error-boundary-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  margin-bottom: 14px;
+}
+
+.error-boundary-title {
+  margin: 0 0 8px;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.error-boundary-desc {
+  margin: 0 0 18px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+.error-boundary-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.error-boundary-btn-primary,
+.error-boundary-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 16px;
+  border-radius: 12px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.error-boundary-btn-primary {
+  background: #3b82f6;
+  border: 1px solid #3b82f6;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.error-boundary-btn-primary:hover {
+  background: #2563eb;
+  box-shadow: none;
+  transform: none;
+}
+
+.error-boundary-btn-secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  box-shadow: none;
+}
+
+.error-boundary-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: none;
+  transform: none;
+}
+
+
 
 
 
