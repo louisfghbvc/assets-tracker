@@ -338,6 +338,11 @@ export const translations = {
         terminalNewsTagTW: "TW Stocks",
         terminalNewsTagCrypto: "Crypto",
         terminalNewsTagIndex: "Indices",
+        terminalNewsLoadMore: "Load More News",
+        terminalNewsLoadMoreCount: "{n} more",
+        terminalNewsLoadMoreSources: "Load More Sources",
+        terminalNewsLoadingMore: "Loading more news...",
+        terminalNewsAllLoaded: "Showing all {n} articles",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -676,5 +681,10 @@ export const translations = {
         terminalNewsTagTW: "台灣股市",
         terminalNewsTagCrypto: "加密貨幣",
         terminalNewsTagIndex: "市場指數",
+        terminalNewsLoadMore: "載入更多新聞",
+        terminalNewsLoadMoreCount: "還有 {n} 則",
+        terminalNewsLoadMoreSources: "載入更多來源新聞",
+        terminalNewsLoadingMore: "正在載入更多新聞...",
+        terminalNewsAllLoaded: "已顯示全部 {n} 則新聞",
     }
 };

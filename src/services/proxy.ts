@@ -20,6 +20,36 @@ export interface JsonFallbackFetchOptions<T = any> extends FallbackFetchOptions 
     validateJson?: (json: T) => boolean;
 }
 
+const WORKER_STATUS_TTL_MS = 5_000;
+const MAX_WORKER_STATUS_CACHE = 60;
+const lastWorkerStatusByUrl = new Map<string, { status: number; at: number }>();
+
+function recordWorkerStatus(url: string, status: number): void {
+    const now = Date.now();
+    for (const [key, entry] of lastWorkerStatusByUrl) {
+        if (now - entry.at > WORKER_STATUS_TTL_MS) {
+            lastWorkerStatusByUrl.delete(key);
+        }
+    }
+    if (lastWorkerStatusByUrl.size >= MAX_WORKER_STATUS_CACHE) {
+        const oldestKey = lastWorkerStatusByUrl.keys().next().value;
+        if (oldestKey !== undefined) {
+            lastWorkerStatusByUrl.delete(oldestKey);
+        }
+    }
+    lastWorkerStatusByUrl.set(url, { status, at: now });
+}
+
+export function consumeLastWorkerStatus(url: string): number | undefined {
+    const entry = lastWorkerStatusByUrl.get(url);
+    if (!entry) return undefined;
+    lastWorkerStatusByUrl.delete(url);
+    if (Date.now() - entry.at > WORKER_STATUS_TTL_MS) {
+        return undefined;
+    }
+    return entry.status;
+}
+
 export async function fetchViaProxyDetailed(url: string, timeoutMs = 5000): Promise<ProxyFetchResult> {
     const workerProxyUrl = import.meta.env.VITE_CORS_PROXY_URL;
     if (!workerProxyUrl) return { response: null };
@@ -33,9 +63,14 @@ export async function fetchViaProxyDetailed(url: string, timeoutMs = 5000): Prom
             signal: controller.signal,
         });
         clearTimeout(timeout);
-        return response.ok
-            ? { response, status: response.status }
-            : { response: null, status: response.status };
+        if (response.ok) {
+            lastWorkerStatusByUrl.delete(url);
+            return { response, status: response.status };
+        }
+        if (typeof response.status === 'number') {
+            recordWorkerStatus(url, response.status);
+        }
+        return { response: null, status: response.status };
     } catch {
         clearTimeout(timeout);
         return { response: null };
@@ -97,6 +132,9 @@ async function executeWithProxyFallback<T>(
         const workerResult = await workerFetch(url, timeoutMs);
         if (workerResult.status === 401 || workerResult.status === 403) {
             return { value: null, authError: true };
+        }
+        if (workerResult.status === 404 || workerResult.status === 422) {
+            return { value: null };
         }
         if (workerResult.response) {
             const text = await readResponseText(workerResult.response);

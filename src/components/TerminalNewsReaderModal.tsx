@@ -44,7 +44,7 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
         setArticle(null);
         setCopied(false);
 
-        fetchNewsArticle(item)
+        fetchNewsArticle(item, language)
             .then((result) => {
                 if (cancelled) return;
                 setArticle(result);
@@ -64,7 +64,7 @@ export const TerminalNewsReaderModal: FC<TerminalNewsReaderModalProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [item?.id, item?.link]);
+    }, [item?.id, item?.link, language]);
 
     useEffect(() => {
         if (!item || typeof document === 'undefined') return;

@@ -8,8 +8,10 @@ import { TerminalNewsReaderModal } from './TerminalNewsReaderModal';
 import { TerminalOverviewPanel } from './TerminalOverviewPanel';
 import { TerminalSettingsDrawer } from './TerminalSettingsDrawer';
 import {
+    fetchMoreStockNews,
     fetchStockNews,
     fetchStockOverview,
+    prefetchNewsArticle,
     type StockNewsItem,
     type StockOverviewData,
 } from '../services/terminalInsights';
@@ -193,10 +195,14 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [overviewError, setOverviewError] = useState<string | null>(null);
     const [newsItems, setNewsItems] = useState<StockNewsItem[]>([]);
     const [newsLoading, setNewsLoading] = useState<boolean>(false);
+    const [newsRefreshing, setNewsRefreshing] = useState<boolean>(false);
+    const [newsLoadingMore, setNewsLoadingMore] = useState<boolean>(false);
+    const [newsExtraLoaded, setNewsExtraLoaded] = useState<boolean>(false);
     const [newsError, setNewsError] = useState<string | null>(null);
     const [selectedNewsItem, setSelectedNewsItem] = useState<StockNewsItem | null>(null);
     const [insightsNonce, setInsightsNonce] = useState<number>(0);
     const forceInsightsRefreshRef = useRef<boolean>(false);
+    const currentSymbolKeyRef = useRef<string>(activeSymbol);
 
     const updatePrefs = (patch: Partial<TerminalPreferences>) => {
         setPrefs((prev) => {
@@ -622,6 +628,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     }, [searchQuery, isSearchOpen]);
 
     const currentSymbolKey = resolvedSymbol || activeSymbol;
+    currentSymbolKeyRef.current = currentSymbolKey;
 
     const matchedHolding = useMemo(
         () => holdings.find((h) => symbolsMatch(h.symbol, currentSymbolKey) || symbolsMatch(h.symbol, activeSymbol)) ?? null,
@@ -705,14 +712,39 @@ export const TerminalView: FC<TerminalViewProps> = ({
         setInsightsNonce((n) => n + 1);
     };
 
-    // Reset insights state when symbol changes so stale data never flashes
+    const handleLoadMoreNewsSources = async () => {
+        if (newsLoadingMore || newsExtraLoaded) return;
+        const symSnapshot = currentSymbolKey;
+        const langSnapshot = language;
+        setNewsLoadingMore(true);
+        try {
+            const merged = await fetchMoreStockNews(symSnapshot, newsItems, {
+                language: langSnapshot,
+                displayName: displayName !== symSnapshot ? displayName : undefined,
+                exchange: overviewData?.exchangeLabel,
+            });
+            if (currentSymbolKeyRef.current !== symSnapshot) return;
+            setNewsItems(merged);
+            setNewsExtraLoaded(true);
+        } catch {
+            // Non-fatal: keep existing items visible cleanly
+        } finally {
+            setNewsLoadingMore(false);
+        }
+    };
+
+    // Reset insights state when symbol or language changes so stale data never flashes
     useEffect(() => {
         setOverviewData(null);
         setOverviewError(null);
         setNewsItems([]);
+        setNewsLoading(false);
+        setNewsRefreshing(false);
+        setNewsLoadingMore(false);
+        setNewsExtraLoaded(false);
         setNewsError(null);
         setSelectedNewsItem(null);
-    }, [activeSymbol]);
+    }, [activeSymbol, language]);
 
     // Lazy-fetch overview & news ONLY when Overview or News sub-view is active
     useEffect(() => {
@@ -744,23 +776,39 @@ export const TerminalView: FC<TerminalViewProps> = ({
         }
 
         if (newsItems.length === 0 || forceRefresh) {
-            setNewsLoading(true);
+            if (forceRefresh) {
+                setNewsExtraLoaded(false);
+                setNewsLoadingMore(false);
+            }
+            if (newsItems.length === 0) {
+                setNewsLoading(true);
+            } else {
+                setNewsRefreshing(true);
+            }
             setNewsError(null);
             fetchStockNews(currentSymbolKey, {
                 language,
                 displayName: displayName !== currentSymbolKey ? displayName : undefined,
                 exchange: overviewData?.exchangeLabel,
                 forceRefresh,
+                onPartial: (partial) => {
+                    if (cancelled || partial.length === 0) return;
+                    setNewsItems(partial);
+                    setNewsLoading(false);
+                    setNewsRefreshing(true);
+                },
             })
                 .then((items) => {
                     if (cancelled) return;
                     setNewsItems(items);
                     setNewsLoading(false);
+                    setNewsRefreshing(false);
                 })
                 .catch((err: unknown) => {
                     if (cancelled) return;
                     setNewsError(err instanceof Error && err.message ? err.message : t.terminalNewsError);
                     setNewsLoading(false);
+                    setNewsRefreshing(false);
                 });
         }
 
@@ -1181,10 +1229,15 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     symbol={currentSymbolKey}
                     items={newsItems}
                     loading={newsLoading}
+                    refreshing={newsRefreshing}
+                    loadingMore={newsLoadingMore}
+                    hasMoreSources={!newsExtraLoaded}
                     error={newsError}
                     language={language}
                     onRefresh={handleRefreshInsights}
                     onSelectNews={(item) => setSelectedNewsItem(item)}
+                    onLoadMoreSources={handleLoadMoreNewsSources}
+                    onPrefetchNews={(item) => prefetchNewsArticle(item, language)}
                 />
             )}
 

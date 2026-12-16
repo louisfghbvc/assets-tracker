@@ -7,6 +7,8 @@ import {
     computeBeta1Y,
     decodeHtmlEntities,
     dedupeAndSortNews,
+    extractTradingViewStoryId,
+    fetchMoreStockNews,
     fetchNewsArticle,
     fetchStockNews,
     fetchStockOverview,
@@ -17,8 +19,10 @@ import {
     parseJinaReaderMarkdown,
     parseRssNewsXml,
     parseTradingViewNews,
+    parseTradingViewStoryJson,
     parseYahooSearchNews,
     parseYahooTwNewsPage,
+    prefetchNewsArticle,
     resolveTradingViewNewsSymbol,
 } from '../terminalInsights';
 
@@ -572,8 +576,24 @@ describe('terminalInsights service', () => {
             '外資最新報告預估全年資本支出將維持高檔水準。',
         ]);
 
-        // fetchNewsArticle fetches storyUrl, parses & caches, and bypasses broken /m/ URLs
-        const spy = vi.spyOn(proxy, 'fetchViaProxy').mockResolvedValue(new Response(tvHtml, { status: 200 }));
+        // fetchNewsArticle fetches lightweight TradingView v2/story JSON first, caches, and skips HTML
+        const tvStoryJsonPayload = {
+            id: 'gelonghui:1',
+            astDescription: {
+                type: 'root',
+                children: [
+                    { type: 'p', children: ['美股異動｜輝達早盤震盪走穩。'] },
+                    { type: 'p', children: ['法人指出資料中心需求仍然強勁，新一代架構出貨符合預期。'] },
+                ],
+            },
+            tags: [{ title: 'Gelonghui' }, { title: '半導體' }],
+        };
+        const spy = vi.spyOn(proxy, 'fetchViaProxy').mockImplementation(async (url: string) => {
+            if (url.includes('news-headlines.tradingview.com/v2/story')) {
+                return new Response(JSON.stringify(tvStoryJsonPayload), { status: 200 });
+            }
+            return new Response(tvHtml, { status: 200 });
+        });
         const article = await fetchNewsArticle({
             id: 'tradingview:gelonghui:1',
             title: '測試標題',
@@ -582,9 +602,11 @@ describe('terminalInsights service', () => {
             publisher: 'Gelonghui',
             publishedAt: Date.now(),
             source: 'tradingview',
-        });
+        }, 'zh');
         expect(article.paragraphs).toHaveLength(2);
+        expect(article.tags).toEqual(['Gelonghui', '半導體']);
         expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0][0]).toContain('news-headlines.tradingview.com/v2/story?id=gelonghui%3A1&lang=zh-Hant');
 
         // Cache hit avoids redundant fetch
         await fetchNewsArticle({
@@ -595,8 +617,32 @@ describe('terminalInsights service', () => {
             publisher: 'Gelonghui',
             publishedAt: Date.now(),
             source: 'tradingview',
-        });
+        }, 'zh');
         expect(spy).toHaveBeenCalledTimes(1);
+
+        // If v2/story JSON returns empty/null, fetchNewsArticle falls back to HTML cleanly
+        vi.spyOn(proxy, 'fetchTextWithFallback').mockImplementation(async (url: string) => {
+            if (url.includes('news-headlines.tradingview.com/v2/story')) {
+                return { text: null };
+            }
+            if (url.includes('tw.tradingview.com/news/gelonghui:99/')) {
+                return { text: tvHtml };
+            }
+            return { text: null };
+        });
+        const htmlFallbackArticle = await fetchNewsArticle({
+            id: 'tradingview:gelonghui:99',
+            title: '備援標題',
+            link: 'https://www.gelonghui.com/news/99',
+            storyUrl: 'https://tw.tradingview.com/news/gelonghui:99/',
+            publisher: 'Gelonghui',
+            publishedAt: Date.now(),
+            source: 'tradingview',
+        }, 'zh');
+        expect(htmlFallbackArticle.paragraphs).toEqual([
+            '美股異動｜輝達早盤震盪走穩。',
+            '法人指出資料中心需求仍然強勁，新一代架構出貨符合預期。',
+        ]);
 
         // Broken Yahoo /m/ skips network fetch and falls back to summary
         const brokenArticle = await fetchNewsArticle({
@@ -803,5 +849,148 @@ Markdown Content:
 
         const twNews = await fetchStockNews('2330.TW', { language: 'zh', forceRefresh: true });
         expect(twNews.some((n) => n.link === 'https://tw.stock.yahoo.com/news/tsmc-tw-rss-092000123.html')).toBe(true);
+    });
+
+    it('parses TradingView v2/story AST JSON and handles shortDescription fallbacks cleanly', () => {
+        expect(extractTradingViewStoryId({
+            id: 'tradingview:seekingalpha:14d5e5d12094b:0',
+            title: 'Sample',
+            link: 'https://seekingalpha.com/article/1',
+            storyUrl: 'https://tw.tradingview.com/news/seekingalpha:14d5e5d12094b:0-slug/',
+            publisher: 'SeekingAlpha',
+            publishedAt: 1,
+            source: 'tradingview',
+        })).toBe('seekingalpha:14d5e5d12094b:0');
+
+        const parsed = parseTradingViewStoryJson({
+            astDescription: {
+                type: 'root',
+                children: [
+                    {
+                        type: 'p',
+                        children: [
+                            "Nvidia's ",
+                            { type: 'symbol', params: { symbol: 'NASDAQ:NVDA', text: 'NASDAQ:NVDA' } },
+                            ' surged on AI server demand.',
+                        ],
+                    },
+                    { type: 'p', children: ['Second paragraph with data center outlook.'] },
+                ],
+            },
+            tags: [{ title: 'SeekingAlpha' }, { title: 'US Stocks' }],
+        });
+        expect(parsed.paragraphs).toEqual([
+            "Nvidia's NASDAQ:NVDA surged on AI server demand.",
+            'Second paragraph with data center outlook.',
+        ]);
+        expect(parsed.tags).toEqual(['SeekingAlpha', 'US Stocks']);
+        expect(parsed.isPaywallExcerpt).toBeUndefined();
+
+        const flashParsed = parseTradingViewStoryJson({
+            shortDescription: '格隆匯快訊｜輝達公布最新AI架構藍圖。',
+            permission: 'headline',
+            paywall: true,
+        });
+        expect(flashParsed.paragraphs).toEqual(['格隆匯快訊｜輝達公布最新AI架構藍圖。']);
+        expect(flashParsed.isPaywallExcerpt).toBe(true);
+    });
+
+    it('uses client=screener, skips feeds.finance in zh, probes NASDAQ/NYSE on US 429, emits onPartial, loads more sources, and deduplicates prefetch', async () => {
+        const requestedUrls: string[] = [];
+        vi.spyOn(proxy, 'fetchTextWithFallback').mockImplementation(async (url: string) => {
+            requestedUrls.push(url);
+            if (url.includes('query2.finance.yahoo.com/v1/finance/search') && url.includes('lang=zh-Hant-TW')) {
+                return { text: null };
+            }
+            if (url.includes('symbol:NASDAQ%3ANVDA') && url.includes('lang:zh-Hant')) {
+                expect(url).toContain('client=screener');
+                const items = Array.from({ length: 12 }, (_, idx) => ({
+                    id: `nvda-zh-${idx}`,
+                    title: `輝達快訊 ${idx}`,
+                    published: 1797400000 - idx * 60,
+                    link: `https://www.gelonghui.com/live/${idx}`,
+                    storyPath: `/news/gelonghui:zh${idx}:0/`,
+                    provider: { name: 'Gelonghui' },
+                }));
+                return { text: JSON.stringify({ items }) };
+            }
+            if (url.includes('symbol:NYSE%3ANVDA')) {
+                return { text: null };
+            }
+            if (url.includes('tw.stock.yahoo.com/quote/NVDA/news')) {
+                await new Promise((r) => setTimeout(r, 25));
+                return { text: '<html><body></body></html>' };
+            }
+            if (url.includes('news.google.com/rss/search')) {
+                return {
+                    text: `<rss version="2.0"><channel><item>
+                      <title>Google Extra NVDA Story - Reuters</title>
+                      <link>https://news.google.com/rss/articles/extra1</link>
+                      <pubDate>Wed, 16 Dec 2026 11:30:00 GMT</pubDate>
+                      <source url="https://reuters.com">Reuters</source>
+                    </item></channel></rss>`,
+                };
+            }
+            if (url.includes('symbol:NASDAQ%3ANVDA') && url.includes('lang:en')) {
+                return {
+                    text: JSON.stringify({
+                        items: [
+                            {
+                                id: 'nvda-en-1',
+                                title: 'Nvidia English Screener Story',
+                                published: 1797405000,
+                                link: 'https://seekingalpha.com/article/en1',
+                                storyPath: '/news/seekingalpha:en1:0/',
+                                provider: { name: 'Seeking Alpha' },
+                            },
+                        ],
+                    }),
+                };
+            }
+            if (url.includes('lang=en-US')) {
+                return { text: JSON.stringify({ quotes: [], news: [] }) };
+            }
+            return { text: null };
+        });
+
+        const partials: number[] = [];
+        const initial = await fetchStockNews('NVDA', {
+            language: 'zh',
+            forceRefresh: true,
+            onPartial: (list) => partials.push(list.length),
+        });
+
+        expect(initial).toHaveLength(12);
+        expect(partials.length).toBeGreaterThanOrEqual(1);
+        expect(requestedUrls.some((u) => u.includes('feeds.finance.yahoo.com'))).toBe(false);
+        expect(requestedUrls.some((u) => u.includes('symbol:NASDAQ%3ANVDA') && u.includes('client=screener'))).toBe(true);
+
+        // Tier 2 fetchMoreStockNews merges Google News + English TV cleanly using cached NASDAQ exchange
+        const expanded = await fetchMoreStockNews('NVDA', initial, { language: 'zh', displayName: 'NVIDIA' });
+        expect(expanded.length).toBe(14);
+        expect(expanded.some((item) => item.id === 'tradingview:nvda-en-1')).toBe(true);
+        expect(expanded.some((item) => item.source === 'google-rss')).toBe(true);
+
+        // Prefetch + fetchNewsArticle share a single in-flight request
+        clearTerminalInsightsCache();
+        let storyFetchCount = 0;
+        vi.spyOn(proxy, 'fetchTextWithFallback').mockImplementation(async (url: string) => {
+            if (url.includes('news-headlines.tradingview.com/v2/story')) {
+                storyFetchCount += 1;
+                await new Promise((r) => setTimeout(r, 15));
+                return {
+                    text: JSON.stringify({
+                        astDescription: { type: 'root', children: [{ type: 'p', children: ['Prefetched body paragraph text.'] }] },
+                    }),
+                };
+            }
+            return { text: null };
+        });
+
+        const tvItem = initial[0];
+        prefetchNewsArticle(tvItem, 'zh');
+        const resolved = await fetchNewsArticle(tvItem, 'zh');
+        expect(storyFetchCount).toBe(1);
+        expect(resolved.paragraphs).toEqual(['Prefetched body paragraph text.']);
     });
 });

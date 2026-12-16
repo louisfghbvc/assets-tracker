@@ -18,6 +18,7 @@ describe('Cloudflare CORS Proxy Worker hardening', () => {
             'https://finance.yahoo.com/news/nvidia-update.html',
             'https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList;symbols=2330.TW',
             'https://news-mediator.tradingview.com/news-flow/v2/news?filter=symbol:NASDAQ:NVDA',
+            'https://news-headlines.tradingview.com/v2/story?id=gelonghui:1&lang=zh-Hant',
             'https://tw.tradingview.com/news/gelonghui:1/',
             'https://www.tradingview.com/news/reuters:1/',
             'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_2330.tw',
@@ -33,7 +34,7 @@ describe('Cloudflare CORS Proxy Worker hardening', () => {
         for (const url of validUrls) {
             expect(isAllowedTargetUrl(url)).toBe(true);
         }
-        expect(ALLOWED_TARGET_HOSTS.size).toBe(16);
+        expect(ALLOWED_TARGET_HOSTS.size).toBe(17);
 
         expect(isAllowedTargetUrl('https://evil.example.com/steal')).toBe(false);
         expect(isAllowedTargetUrl('http://query1.finance.yahoo.com/v8/finance/chart/AAPL')).toBe(false);

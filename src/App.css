@@ -5356,6 +5356,50 @@ input:focus {
   background: rgba(255, 255, 255, 0.05);
 }
 
+.news-load-more-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 0 8px;
+}
+
+.news-load-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 16px;
+  border-radius: 12px;
+  background: rgba(17, 20, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.news-load-more-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(96, 165, 250, 0.45);
+  box-shadow: none;
+  transform: none;
+}
+
+.news-load-more-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.news-all-loaded {
+  margin: 4px 0;
+  font-size: 0.76rem;
+  color: rgba(148, 163, 184, 0.78);
+  text-align: center;
+}
+
 @media (min-width: 768px) {
   .overview-section-card {
     padding: 16px 18px;

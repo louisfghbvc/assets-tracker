@@ -1,4 +1,4 @@
-import { fetchTextWithFallback, fetchViaProxy } from './proxy';
+import { consumeLastWorkerStatus, fetchTextWithFallback, fetchViaProxy } from './proxy';
 import { inferTerminalMarket, toChartQuerySymbol } from './terminalData';
 
 export type AssetKind = 'equity' | 'etf' | 'index' | 'crypto';
@@ -97,7 +97,10 @@ export const NEWS_CACHE_TTL_MS = 5 * 60_000;
 export const ARTICLE_CACHE_TTL_MS = 15 * 60_000;
 export const BENCHMARK_CACHE_TTL_MS = 30 * 60_000;
 export const TWSE_BWIBBU_CACHE_TTL_MS = 30 * 60_000;
-const REQUEST_TIMEOUT_MS = 6_000;
+export const MAX_NEWS_ITEMS = 120;
+export const MAX_EXTENDED_NEWS_ITEMS = 200;
+const REQUEST_TIMEOUT_MS = 5_000;
+const FALLBACK_REQUEST_TIMEOUT_MS = 2_500;
 
 interface CacheEntry<T> {
     value: T;
@@ -108,6 +111,12 @@ const overviewCache = new Map<string, CacheEntry<StockOverviewData>>();
 const newsCache = new Map<string, CacheEntry<StockNewsItem[]>>();
 const articleCache = new Map<string, CacheEntry<StockNewsArticle>>();
 const benchmarkCache = new Map<string, CacheEntry<Array<{ date: string; close: number }>>>();
+const symbolExchangeCache = new Map<string, string>();
+const inFlightNewsRequests = new Map<
+    string,
+    { promise: Promise<StockNewsItem[]>; listeners: Set<(items: StockNewsItem[]) => void> }
+>();
+const inFlightArticleRequests = new Map<string, Promise<StockNewsArticle>>();
 let twseValuationCache: CacheEntry<Map<string, { pe: number | null; dividendYield: number | null; pb: number | null }>> | null = null;
 
 export function clearTerminalInsightsCache(): void {
@@ -115,6 +124,9 @@ export function clearTerminalInsightsCache(): void {
     newsCache.clear();
     articleCache.clear();
     benchmarkCache.clear();
+    symbolExchangeCache.clear();
+    inFlightNewsRequests.clear();
+    inFlightArticleRequests.clear();
     twseValuationCache = null;
 }
 
@@ -936,18 +948,27 @@ export function formatBannerNewsTimestamp(timestampMs: number, language: 'zh' | 
 async function fetchTextViaProxy(
     url: string,
     timeoutMs = REQUEST_TIMEOUT_MS,
-    fallbackTimeoutMs?: number,
+    fallbackTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS,
 ): Promise<string | null> {
     const { text } = await fetchTextWithFallback(url, {
         timeoutMs,
-        ...(fallbackTimeoutMs ? { fallbackTimeoutMs } : {}),
-        workerFetch: async (targetUrl, ms) => ({ response: await fetchViaProxy(targetUrl, ms) }),
+        fallbackTimeoutMs,
+        workerFetch: async (targetUrl, ms) => {
+            const response = await fetchViaProxy(targetUrl, ms);
+            if (response) return { response, status: response.status };
+            const status = consumeLastWorkerStatus(targetUrl);
+            return status !== undefined ? { response: null, status } : { response: null };
+        },
     });
     return text;
 }
 
-async function fetchJsonViaProxy(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any | null> {
-    const text = await fetchTextViaProxy(url, timeoutMs);
+async function fetchJsonViaProxy(
+    url: string,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    fallbackTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS,
+): Promise<any | null> {
+    const text = await fetchTextViaProxy(url, timeoutMs, fallbackTimeoutMs);
     if (!text) return null;
     try {
         return JSON.parse(text);
@@ -1099,6 +1120,20 @@ async function fetchTwseValuationMap(forceRefresh = false): Promise<Map<string, 
     return map;
 }
 
+function buildGoogleNewsRssUrl(sym: string, language: 'zh' | 'en', displayName?: string): string {
+    const bareCode = sym.replace(/\.(TW|TWO)$/, '').replace(/-(USD|USDT)$/, '');
+    const cleanDisplayName = displayName && displayName !== sym
+        ? displayName.replace(/\([^)]*\)/g, '').trim()
+        : '';
+    const googleQuery = sym.endsWith('.TW') || sym.endsWith('.TWO')
+        ? [cleanDisplayName, bareCode].filter(Boolean).join(' ')
+        : [bareCode, cleanDisplayName].filter(Boolean).join(' ');
+    const hl = language === 'zh' ? 'zh-TW' : 'en-US';
+    const gl = language === 'zh' ? 'TW' : 'US';
+    const ceid = language === 'zh' ? 'TW:zh-Hant' : 'US:en';
+    return `https://news.google.com/rss/search?q=${encodeURIComponent(googleQuery || sym)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
+}
+
 export async function fetchStockNews(
     rawSymbol: string,
     options?: {
@@ -1106,6 +1141,7 @@ export async function fetchStockNews(
         displayName?: string;
         exchange?: string;
         forceRefresh?: boolean;
+        onPartial?: (items: StockNewsItem[]) => void;
     },
 ): Promise<StockNewsItem[]> {
     const sym = toChartQuerySymbol(rawSymbol);
@@ -1119,125 +1155,305 @@ export async function fetchStockNews(
         return cached.value;
     }
 
-    const encSym = encodeURIComponent(sym);
-    const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
-    const regionParam = language === 'zh' ? 'TW' : 'US';
-    const tvLang = language === 'zh' ? 'zh-Hant' : 'en';
-
-    const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=15&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
-    const rssUrl = `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encSym}&region=${regionParam}&lang=${langParam}`;
-    const isTwStock = sym.endsWith('.TW') || sym.endsWith('.TWO');
-    const twRssUrl = isTwStock ? `https://tw.stock.yahoo.com/rss?s=${encSym}` : null;
-    const twNewsPageUrl = (language === 'zh' || isTwStock) && !sym.startsWith('^')
-        ? `https://tw.stock.yahoo.com/quote/${encSym}/news`
-        : null;
-
-    let networkSucceeded = false;
-    const collected: StockNewsItem[] = [];
-
-    const fetchTvNewsBySymbol = async (tvSym: string): Promise<StockNewsItem[]> => {
-        const tvUrl = `https://news-mediator.tradingview.com/news-flow/v2/news?filter=lang:${tvLang}&filter=symbol:${encodeURIComponent(tvSym)}&client=overview&streaming=false`;
-        const json = await fetchJsonViaProxy(tvUrl);
-        if (json) networkSucceeded = true;
-        return json ? parseTradingViewNews(json, language) : [];
-    };
-
-    const initialTvSym = resolveTradingViewNewsSymbol(sym, options?.exchange);
-
-    const [searchRes, rssRes, twRssRes, twPageRes, tvInitialRes] = await Promise.allSettled([
-        fetchJsonViaProxy(searchUrl),
-        fetchTextViaProxy(rssUrl),
-        twRssUrl ? fetchTextViaProxy(twRssUrl) : Promise.resolve<string | null>(null),
-        twNewsPageUrl ? fetchTextViaProxy(twNewsPageUrl, 8_000) : Promise.resolve<string | null>(null),
-        initialTvSym ? fetchTvNewsBySymbol(initialTvSym) : Promise.resolve<StockNewsItem[]>([]),
-    ]);
-
-    if (searchRes.status === 'fulfilled' && searchRes.value) {
-        networkSucceeded = true;
-        collected.push(...parseYahooSearchNews(searchRes.value));
-    }
-    if (rssRes.status === 'fulfilled' && rssRes.value !== null) {
-        networkSucceeded = true;
-        collected.push(...parseRssNewsXml(rssRes.value, 'yahoo-rss'));
-    }
-    if (twRssRes.status === 'fulfilled' && twRssRes.value !== null) {
-        networkSucceeded = true;
-        collected.push(...parseRssNewsXml(twRssRes.value, 'yahoo-rss'));
-    }
-    if (twPageRes.status === 'fulfilled' && twPageRes.value) {
-        const twPageItems = parseYahooTwNewsPage(twPageRes.value);
-        if (twPageItems.length > 0) networkSucceeded = true;
-        collected.push(...twPageItems);
-    }
-    if (tvInitialRes.status === 'fulfilled' && tvInitialRes.value.length > 0) {
-        collected.push(...tvInitialRes.value);
-    }
-
-    // If US exchange wasn't provided upfront, derive it from Yahoo Search quote metadata and query TradingView
-    if (!initialTvSym && searchRes.status === 'fulfilled' && searchRes.value) {
-        const q = searchRes.value?.quotes?.[0];
-        const derivedTvSym = resolveTradingViewNewsSymbol(sym, q?.exchange || q?.exchDisp);
-        if (derivedTvSym) {
-            try {
-                const tvItems = await fetchTvNewsBySymbol(derivedTvSym);
-                if (tvItems.length > 0) collected.push(...tvItems);
-            } catch {
-                // Non-critical secondary feed
+    if (!forceRefresh) {
+        const existingInFlight = inFlightNewsRequests.get(cacheKey);
+        if (existingInFlight) {
+            if (options?.onPartial) {
+                existingInFlight.listeners.add(options.onPartial);
             }
+            return existingInFlight.promise;
         }
     }
 
-    let combined = dedupeAndSortNews(collected, 20);
+    const listeners = new Set<(items: StockNewsItem[]) => void>();
+    if (options?.onPartial) {
+        listeners.add(options.onPartial);
+    }
 
-    // Supplement with Google News RSS and English Yahoo Search if local results are sparse
-    if (combined.length < 5) {
-        const bareCode = sym.replace(/\.(TW|TWO)$/, '').replace(/-(USD|USDT)$/, '');
-        const cleanDisplayName = options?.displayName && options.displayName !== sym
-            ? options.displayName.replace(/\([^)]*\)/g, '').trim()
-            : '';
-        const googleQuery = sym.endsWith('.TW') || sym.endsWith('.TWO')
-            ? [cleanDisplayName, bareCode].filter(Boolean).join(' ')
-            : [bareCode, cleanDisplayName].filter(Boolean).join(' ');
-        const hl = language === 'zh' ? 'zh-TW' : 'en-US';
-        const gl = language === 'zh' ? 'TW' : 'US';
-        const ceid = language === 'zh' ? 'TW:zh-Hant' : 'US:en';
-        const googleUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(googleQuery || sym)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
+    const promise = (async (): Promise<StockNewsItem[]> => {
+        const encSym = encodeURIComponent(sym);
+        const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
+        const regionParam = language === 'zh' ? 'TW' : 'US';
+        const tvLang = language === 'zh' ? 'zh-Hant' : 'en';
 
-        const extraPromises: Array<Promise<StockNewsItem[]>> = [
-            fetchTextViaProxy(googleUrl).then((xml) => {
-                if (xml !== null) networkSucceeded = true;
-                return xml ? parseRssNewsXml(xml, 'google-rss') : [];
-            }),
+        const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=15&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
+        const isTwStock = sym.endsWith('.TW') || sym.endsWith('.TWO');
+        // feeds.finance.yahoo.com systematically 429s under zh/TW headers; skip it in primary batch there.
+        const rssUrl = language === 'en' && !isTwStock
+            ? `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encSym}&region=${regionParam}&lang=${langParam}`
+            : null;
+        const twRssUrl = isTwStock ? `https://tw.stock.yahoo.com/rss?s=${encSym}` : null;
+        const twNewsPageUrl = (language === 'zh' || isTwStock) && !sym.startsWith('^')
+            ? `https://tw.stock.yahoo.com/quote/${encSym}/news`
+            : null;
+
+        let networkSucceeded = false;
+        const tvCollected: StockNewsItem[] = [];
+        const searchCollected: StockNewsItem[] = [];
+        const rssCollected: StockNewsItem[] = [];
+        const twPageCollected: StockNewsItem[] = [];
+        const extraCollected: StockNewsItem[] = [];
+        let lastEmittedCount = 0;
+        let lastEmittedTopId = '';
+
+        const getAllCollected = (): StockNewsItem[] => [
+            ...tvCollected,
+            ...searchCollected,
+            ...rssCollected,
+            ...twPageCollected,
+            ...extraCollected,
         ];
 
-        if (language === 'zh' && combined.length < 3) {
-            const enSearchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=12&quotesCount=0&lang=en-US&region=US&enableFuzzyQuery=false`;
-            extraPromises.push(
-                fetchJsonViaProxy(enSearchUrl).then((json) => {
-                    if (json) networkSucceeded = true;
-                    return json ? parseYahooSearchNews(json) : [];
-                }),
-            );
-        }
-
-        const extraResults = await Promise.allSettled(extraPromises);
-        for (const r of extraResults) {
-            if (r.status === 'fulfilled' && r.value.length > 0) {
-                collected.push(...r.value);
+        const emitPartial = () => {
+            if (listeners.size === 0) return;
+            const current = getAllCollected();
+            if (current.length === 0) return;
+            const partial = dedupeAndSortNews(current, MAX_NEWS_ITEMS);
+            if (partial.length === 0) return;
+            const topId = partial[0].id;
+            if (partial.length === lastEmittedCount && topId === lastEmittedTopId) return;
+            lastEmittedCount = partial.length;
+            lastEmittedTopId = topId;
+            for (const cb of listeners) {
+                try {
+                    cb(partial);
+                } catch {
+                    // Ignore subscriber callback errors
+                }
             }
+        };
+
+        const fetchTvNewsBySymbol = async (
+            tvSym: string,
+            tvLangOverride: 'zh-Hant' | 'en' = tvLang,
+        ): Promise<StockNewsItem[]> => {
+            const tvUrl = `https://news-mediator.tradingview.com/news-flow/v2/news?filter=lang:${tvLangOverride}&filter=symbol:${encodeURIComponent(tvSym)}&client=screener&streaming=false`;
+            const json = await fetchJsonViaProxy(tvUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS);
+            if (json) networkSucceeded = true;
+            return json ? parseTradingViewNews(json, tvLangOverride === 'en' ? 'en' : 'zh') : [];
+        };
+
+        const knownExchange = options?.exchange || symbolExchangeCache.get(sym);
+        const initialTvSym = resolveTradingViewNewsSymbol(sym, knownExchange);
+
+        const searchAndTvPromise = fetchJsonViaProxy(
+            searchUrl,
+            REQUEST_TIMEOUT_MS,
+            FALLBACK_REQUEST_TIMEOUT_MS,
+        ).then(async (searchJson) => {
+            let searchExchange = knownExchange;
+            if (searchJson) {
+                networkSucceeded = true;
+                const searchItems = parseYahooSearchNews(searchJson);
+                if (searchItems.length > 0) {
+                    searchCollected.push(...searchItems);
+                    emitPartial();
+                }
+                const q = searchJson?.quotes?.[0];
+                const rawExch = typeof q?.exchange === 'string' && q.exchange
+                    ? q.exchange
+                    : (typeof q?.exchDisp === 'string' ? q.exchDisp : '');
+                if (rawExch) {
+                    searchExchange = rawExch;
+                    symbolExchangeCache.set(sym, rawExch);
+                }
+            }
+
+            if (initialTvSym) return;
+
+            const derivedTvSym = resolveTradingViewNewsSymbol(sym, searchExchange);
+            if (derivedTvSym) {
+                try {
+                    const tvItems = await fetchTvNewsBySymbol(derivedTvSym);
+                    if (tvItems.length > 0) {
+                        tvCollected.push(...tvItems);
+                        emitPartial();
+                    }
+                } catch {
+                    // Non-critical secondary feed
+                }
+                return;
+            }
+
+            // Bare US symbol when Yahoo Search failed/429 or omitted exchange: probe NASDAQ & NYSE in parallel.
+            if (!sym.startsWith('^') && !isTwStock && !sym.endsWith('-USD') && !sym.endsWith('-USDT')) {
+                const tvTicker = sym.replace(/-/g, '.');
+                const [nasdaqRes, nyseRes] = await Promise.allSettled([
+                    fetchTvNewsBySymbol(`NASDAQ:${tvTicker}`),
+                    fetchTvNewsBySymbol(`NYSE:${tvTicker}`),
+                ]);
+                const nasdaqItems = nasdaqRes.status === 'fulfilled' ? nasdaqRes.value : [];
+                const nyseItems = nyseRes.status === 'fulfilled' ? nyseRes.value : [];
+                if (nasdaqItems.length > 0) {
+                    symbolExchangeCache.set(sym, 'NASDAQ');
+                    tvCollected.push(...nasdaqItems);
+                }
+                if (nyseItems.length > 0) {
+                    symbolExchangeCache.set(sym, 'NYSE');
+                    tvCollected.push(...nyseItems);
+                }
+                if (nasdaqItems.length > 0 || nyseItems.length > 0) {
+                    emitPartial();
+                }
+            }
+        });
+
+        const rssPromise = rssUrl
+            ? fetchTextViaProxy(rssUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS).then((xml) => {
+                if (xml === null) return;
+                networkSucceeded = true;
+                const parsed = parseRssNewsXml(xml, 'yahoo-rss');
+                if (parsed.length > 0) {
+                    rssCollected.push(...parsed);
+                    emitPartial();
+                }
+            })
+            : Promise.resolve();
+
+        const twRssPromise = twRssUrl
+            ? fetchTextViaProxy(twRssUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS).then((xml) => {
+                if (xml === null) return;
+                networkSucceeded = true;
+                const parsed = parseRssNewsXml(xml, 'yahoo-rss');
+                if (parsed.length > 0) {
+                    rssCollected.push(...parsed);
+                    emitPartial();
+                }
+            })
+            : Promise.resolve();
+
+        const twPagePromise = twNewsPageUrl
+            ? fetchTextViaProxy(twNewsPageUrl, 6_500, 3_000).then((html) => {
+                if (!html) return;
+                const parsed = parseYahooTwNewsPage(html);
+                if (parsed.length > 0) {
+                    networkSucceeded = true;
+                    twPageCollected.push(...parsed);
+                    emitPartial();
+                }
+            })
+            : Promise.resolve();
+
+        const tvInitialPromise = initialTvSym
+            ? fetchTvNewsBySymbol(initialTvSym).then((items) => {
+                if (items.length > 0) {
+                    tvCollected.push(...items);
+                    emitPartial();
+                }
+            })
+            : Promise.resolve();
+
+        await Promise.allSettled([
+            searchAndTvPromise,
+            rssPromise,
+            twRssPromise,
+            twPagePromise,
+            tvInitialPromise,
+        ]);
+
+        let combined = dedupeAndSortNews(getAllCollected(), MAX_NEWS_ITEMS);
+
+        // Supplement with Google News RSS and English Yahoo Search if local results are sparse
+        if (combined.length < 5) {
+            const googleUrl = buildGoogleNewsRssUrl(sym, language, options?.displayName);
+            const extraPromises: Array<Promise<StockNewsItem[]>> = [
+                fetchTextViaProxy(googleUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS).then((xml) => {
+                    if (xml !== null) networkSucceeded = true;
+                    return xml ? parseRssNewsXml(xml, 'google-rss') : [];
+                }),
+            ];
+
+            if (language === 'zh' && combined.length < 3) {
+                const enSearchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=12&quotesCount=0&lang=en-US&region=US&enableFuzzyQuery=false`;
+                extraPromises.push(
+                    fetchJsonViaProxy(enSearchUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS).then((json) => {
+                        if (json) networkSucceeded = true;
+                        return json ? parseYahooSearchNews(json) : [];
+                    }),
+                );
+            }
+
+            const extraResults = await Promise.allSettled(extraPromises);
+            for (const r of extraResults) {
+                if (r.status === 'fulfilled' && r.value.length > 0) {
+                    extraCollected.push(...r.value);
+                }
+            }
+            combined = dedupeAndSortNews(getAllCollected(), MAX_NEWS_ITEMS);
         }
-        combined = dedupeAndSortNews(collected, 20);
+
+        if (!networkSucceeded && combined.length === 0) {
+            throw new Error('Unable to load news feeds');
+        }
+
+        newsCache.set(cacheKey, {
+            value: combined,
+            expiresAt: Date.now() + NEWS_CACHE_TTL_MS,
+        });
+        return combined;
+    })().finally(() => {
+        inFlightNewsRequests.delete(cacheKey);
+    });
+
+    if (!forceRefresh) {
+        inFlightNewsRequests.set(cacheKey, { promise, listeners });
+    }
+    return promise;
+}
+
+export async function fetchMoreStockNews(
+    rawSymbol: string,
+    existingItems: StockNewsItem[],
+    options?: {
+        language?: 'zh' | 'en';
+        displayName?: string;
+        exchange?: string;
+    },
+): Promise<StockNewsItem[]> {
+    const sym = toChartQuerySymbol(rawSymbol);
+    if (!sym) return existingItems;
+    const language = options?.language ?? 'zh';
+    const cacheKey = `${sym}:${language}`;
+    const knownExchange = options?.exchange || symbolExchangeCache.get(sym);
+    const tvSym = resolveTradingViewNewsSymbol(sym, knownExchange);
+    const altTvLang: 'zh-Hant' | 'en' = language === 'zh' ? 'en' : 'zh-Hant';
+    const googleUrl = buildGoogleNewsRssUrl(sym, language, options?.displayName);
+
+    const extraPromises: Array<Promise<StockNewsItem[]>> = [
+        fetchTextViaProxy(googleUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS)
+            .then((xml) => (xml ? parseRssNewsXml(xml, 'google-rss') : [])),
+    ];
+
+    if (tvSym) {
+        const tvUrl = `https://news-mediator.tradingview.com/news-flow/v2/news?filter=lang:${altTvLang}&filter=symbol:${encodeURIComponent(tvSym)}&client=screener&streaming=false`;
+        extraPromises.push(
+            fetchJsonViaProxy(tvUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS)
+                .then((json) => (json ? parseTradingViewNews(json, altTvLang === 'en' ? 'en' : 'zh') : [])),
+        );
     }
 
-    if (!networkSucceeded && combined.length === 0) {
-        throw new Error('Unable to load news feeds');
+    if (language === 'zh') {
+        const enSearchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(sym)}&newsCount=20&quotesCount=0&lang=en-US&region=US&enableFuzzyQuery=false`;
+        extraPromises.push(
+            fetchJsonViaProxy(enSearchUrl, REQUEST_TIMEOUT_MS, FALLBACK_REQUEST_TIMEOUT_MS)
+                .then((json) => (json ? parseYahooSearchNews(json) : [])),
+        );
     }
 
+    const extraCollected: StockNewsItem[] = [];
+    const results = await Promise.allSettled(extraPromises);
+    for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.length > 0) {
+            extraCollected.push(...r.value);
+        }
+    }
+
+    const merged = dedupeAndSortNews([...existingItems, ...extraCollected], MAX_EXTENDED_NEWS_ITEMS);
     newsCache.set(cacheKey, {
-        value: combined,
+        value: merged,
         expiresAt: Date.now() + NEWS_CACHE_TTL_MS,
     });
-    return combined;
+    return merged;
 }
 
 const YAHOO_BOILERPLATE_RE = /^(加入為\s*Google|將\s*Yahoo\s*加入\s*Google|將\s*Yahoo\s*設為首選|相關股票|相關新聞|更多\s*Yahoo\s*奇摩股市新聞|延伸閱讀|更多報導|看更多相關新聞|看更多|下載\s*Yahoo|點我加入|更多鉅亨報導|原始文章|廣告$)/i;
@@ -1529,7 +1745,118 @@ export function parseJinaReaderMarkdown(markdown: string, headline?: string): st
     return paragraphs;
 }
 
-async function fetchViaJinaReader(url: string, timeoutMs = 10_000): Promise<string | null> {
+export function extractTradingViewStoryId(item: StockNewsItem): string | null {
+    if (item.id && item.id.startsWith('tradingview:')) {
+        const raw = item.id.slice('tradingview:'.length).trim();
+        if (raw && !/^https?:\/\//i.test(raw) && !raw.startsWith('/')) {
+            return raw;
+        }
+    }
+    const candidate = item.storyUrl || item.link || '';
+    const match = candidate.match(/\/news\/([^/?#]+)/i);
+    if (!match?.[1]) return null;
+    const rawSegment = decodeURIComponent(match[1]).replace(/\/+$/, '');
+    const versionedMatch = rawSegment.match(/^([^:]+:[^:]+:\d+)/);
+    return versionedMatch ? versionedMatch[1] : rawSegment;
+}
+
+function extractTvAstText(node: unknown): string {
+    if (typeof node === 'string') return node;
+    if (!node || typeof node !== 'object') return '';
+    if (Array.isArray(node)) return node.map(extractTvAstText).join('');
+
+    const rec = node as {
+        type?: unknown;
+        children?: unknown;
+        params?: { text?: unknown; symbol?: unknown };
+    };
+    if (rec.type === 'symbol') {
+        const text = typeof rec.params?.text === 'string' ? rec.params.text : '';
+        const sym = typeof rec.params?.symbol === 'string' ? rec.params.symbol : '';
+        return text || sym;
+    }
+    if (Array.isArray(rec.children)) {
+        const inner = rec.children.map(extractTvAstText).join('');
+        if (inner) return inner;
+    }
+    if ((rec.type === 'url' || rec.type === 'a') && typeof rec.params?.text === 'string') {
+        return rec.params.text;
+    }
+    return '';
+}
+
+const TV_AST_BLOCK_TYPES = new Set(['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+function collectTvAstParagraphs(
+    node: unknown,
+    paragraphs: string[],
+    seen: Set<string>,
+    headlineKey: string,
+): void {
+    if (!node) return;
+    if (Array.isArray(node)) {
+        for (const child of node) {
+            collectTvAstParagraphs(child, paragraphs, seen, headlineKey);
+        }
+        return;
+    }
+    if (typeof node !== 'object') return;
+    const rec = node as { type?: unknown; children?: unknown };
+    const nodeType = typeof rec.type === 'string' ? rec.type : '';
+    if (TV_AST_BLOCK_TYPES.has(nodeType)) {
+        pushCleanParagraph(paragraphs, seen, extractTvAstText(rec), headlineKey, 4);
+        return;
+    }
+    if (Array.isArray(rec.children)) {
+        for (const child of rec.children) {
+            collectTvAstParagraphs(child, paragraphs, seen, headlineKey);
+        }
+    }
+}
+
+export function parseTradingViewStoryJson(
+    json: any,
+    headline?: string,
+): Omit<StockNewsArticle, 'url' | 'fetchedAt'> {
+    if (!json || typeof json !== 'object') return { paragraphs: [] };
+    const headlineKey = headline ? normalizeTitleKey(headline) : '';
+    const paragraphs: string[] = [];
+    const seen = new Set<string>();
+    const tags: string[] = [];
+    const tagSeen = new Set<string>();
+
+    if (Array.isArray(json.tags)) {
+        for (const rawTag of json.tags) {
+            const title = cleanPlainText(typeof rawTag?.title === 'string' ? rawTag.title : '');
+            if (title && !tagSeen.has(title) && tags.length < 5) {
+                tagSeen.add(title);
+                tags.push(title);
+            }
+        }
+    }
+
+    if (json.astDescription) {
+        collectTvAstParagraphs(json.astDescription, paragraphs, seen, headlineKey);
+    }
+
+    let isPaywallExcerpt = false;
+    if (paragraphs.length === 0 && typeof json.shortDescription === 'string' && json.shortDescription.trim()) {
+        json.shortDescription.split(/\n{2,}/).forEach((part: string) => {
+            pushCleanParagraph(paragraphs, seen, part, headlineKey, 4);
+        });
+        if (paragraphs.length > 0 && (json.paywall || json.permission === 'headline')) {
+            isPaywallExcerpt = true;
+        }
+    }
+
+    return {
+        paragraphs,
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
+    };
+}
+
+async function fetchViaJinaReader(url: string, timeoutMs = 7_000): Promise<string | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -1543,7 +1870,10 @@ async function fetchViaJinaReader(url: string, timeoutMs = 10_000): Promise<stri
     }
 }
 
-export async function fetchNewsArticle(item: StockNewsItem): Promise<StockNewsArticle> {
+export async function fetchNewsArticle(
+    item: StockNewsItem,
+    language: 'zh' | 'en' = 'zh',
+): Promise<StockNewsArticle> {
     const rawPrimary = item.storyUrl && isSafeHttpUrl(item.storyUrl) ? item.storyUrl.trim() : item.link.trim();
     const primaryUrl = cleanArticleFetchUrl(rawPrimary);
     const cached = articleCache.get(primaryUrl);
@@ -1560,53 +1890,102 @@ export async function fetchNewsArticle(item: StockNewsItem): Promise<StockNewsAr
         };
     }
 
-    let usedUrl = primaryUrl;
-    let html = await fetchTextViaProxy(primaryUrl, 10_000, 7_000);
-    const cleanedAltLink = cleanArticleFetchUrl(item.link || '');
-    if (!html && item.storyUrl && cleanedAltLink !== primaryUrl && isSafeHttpUrl(cleanedAltLink) && !isBrokenYahooRedirectLink(cleanedAltLink)) {
-        usedUrl = cleanedAltLink;
-        html = await fetchTextViaProxy(usedUrl, 10_000, 7_000);
+    const existingPromise = inFlightArticleRequests.get(primaryUrl);
+    if (existingPromise) {
+        return existingPromise;
     }
 
-    const parsed = html ? parseArticleHtml(html, usedUrl, item.title) : { paragraphs: [] };
-    let paragraphs = parsed.paragraphs;
-    let isPaywallExcerpt = Boolean(parsed.isPaywallExcerpt);
-
-    if (paragraphs.length === 0 && !item.isPaywall) {
-        const jinaMd = await fetchViaJinaReader(usedUrl, 10_000);
-        if (jinaMd) {
-            const jinaParagraphs = parseJinaReaderMarkdown(jinaMd, item.title);
-            if (jinaParagraphs.length > 0) {
-                paragraphs = jinaParagraphs;
-                isPaywallExcerpt = false;
+    const promise = (async (): Promise<StockNewsArticle> => {
+        if (item.source === 'tradingview') {
+            const tvStoryId = extractTradingViewStoryId(item);
+            if (tvStoryId) {
+                const tvLang = language === 'zh' ? 'zh-Hant' : 'en';
+                const storyApiUrl = `https://news-headlines.tradingview.com/v2/story?id=${encodeURIComponent(tvStoryId)}&lang=${tvLang}`;
+                const storyJson = await fetchJsonViaProxy(storyApiUrl, REQUEST_TIMEOUT_MS, 3_000);
+                if (storyJson) {
+                    const parsedTv = parseTradingViewStoryJson(storyJson, item.title);
+                    if (parsedTv.paragraphs.length > 0) {
+                        const tvArticle: StockNewsArticle = {
+                            url: item.link || primaryUrl,
+                            paragraphs: parsedTv.paragraphs,
+                            ...(parsedTv.tags && parsedTv.tags.length > 0 ? { tags: parsedTv.tags } : {}),
+                            ...(parsedTv.isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
+                            fetchedAt: Date.now(),
+                        };
+                        articleCache.set(primaryUrl, {
+                            value: tvArticle,
+                            expiresAt: Date.now() + ARTICLE_CACHE_TTL_MS,
+                        });
+                        return tvArticle;
+                    }
+                }
             }
         }
-    }
 
-    if (paragraphs.length === 0 && item.summary) {
-        paragraphs = [item.summary];
-        isPaywallExcerpt = true;
-    } else if (item.isPaywall && paragraphs.length <= 1) {
-        isPaywallExcerpt = true;
-    }
+        let usedUrl = primaryUrl;
+        let html = await fetchTextViaProxy(primaryUrl, 5_500, 3_500);
+        const cleanedAltLink = cleanArticleFetchUrl(item.link || '');
+        if (!html && item.storyUrl && cleanedAltLink !== primaryUrl && isSafeHttpUrl(cleanedAltLink) && !isBrokenYahooRedirectLink(cleanedAltLink)) {
+            usedUrl = cleanedAltLink;
+            html = await fetchTextViaProxy(usedUrl, 5_500, 3_500);
+        }
 
-    const article: StockNewsArticle = {
-        url: item.link || usedUrl,
-        paragraphs,
-        ...(parsed.imageUrl ? { imageUrl: parsed.imageUrl } : {}),
-        ...(parsed.tags && parsed.tags.length > 0 ? { tags: parsed.tags } : {}),
-        ...(isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
-        fetchedAt: Date.now(),
-    };
+        const parsed = html ? parseArticleHtml(html, usedUrl, item.title) : { paragraphs: [] };
+        let paragraphs = parsed.paragraphs;
+        let isPaywallExcerpt = Boolean(parsed.isPaywallExcerpt);
 
-    if (paragraphs.length > 0) {
-        articleCache.set(primaryUrl, {
-            value: article,
-            expiresAt: Date.now() + ARTICLE_CACHE_TTL_MS,
-        });
-    }
+        if (paragraphs.length === 0 && !item.isPaywall) {
+            const jinaMd = await fetchViaJinaReader(usedUrl, 7_000);
+            if (jinaMd) {
+                const jinaParagraphs = parseJinaReaderMarkdown(jinaMd, item.title);
+                if (jinaParagraphs.length > 0) {
+                    paragraphs = jinaParagraphs;
+                    isPaywallExcerpt = false;
+                }
+            }
+        }
 
-    return article;
+        if (paragraphs.length === 0 && item.summary) {
+            paragraphs = [item.summary];
+            isPaywallExcerpt = true;
+        } else if (item.isPaywall && paragraphs.length <= 1) {
+            isPaywallExcerpt = true;
+        }
+
+        const article: StockNewsArticle = {
+            url: item.link || usedUrl,
+            paragraphs,
+            ...(parsed.imageUrl ? { imageUrl: parsed.imageUrl } : {}),
+            ...(parsed.tags && parsed.tags.length > 0 ? { tags: parsed.tags } : {}),
+            ...(isPaywallExcerpt ? { isPaywallExcerpt: true } : {}),
+            fetchedAt: Date.now(),
+        };
+
+        if (paragraphs.length > 0) {
+            articleCache.set(primaryUrl, {
+                value: article,
+                expiresAt: Date.now() + ARTICLE_CACHE_TTL_MS,
+            });
+        }
+
+        return article;
+    })().finally(() => {
+        inFlightArticleRequests.delete(primaryUrl);
+    });
+
+    inFlightArticleRequests.set(primaryUrl, promise);
+    return promise;
+}
+
+export function prefetchNewsArticle(item: StockNewsItem, language: 'zh' | 'en' = 'zh'): void {
+    if (!item) return;
+    const rawPrimary = item.storyUrl && isSafeHttpUrl(item.storyUrl) ? item.storyUrl.trim() : item.link.trim();
+    const primaryUrl = cleanArticleFetchUrl(rawPrimary);
+    if (!isSafeHttpUrl(primaryUrl) || isBrokenYahooRedirectLink(primaryUrl)) return;
+    const cached = articleCache.get(primaryUrl);
+    if (cached && cached.expiresAt > Date.now()) return;
+    if (inFlightArticleRequests.has(primaryUrl)) return;
+    void fetchNewsArticle(item, language).catch(() => {});
 }
 
 export async function fetchStockOverview(
@@ -1681,6 +2060,12 @@ export async function fetchStockOverview(
 
     const chartParsed = chartRes.status === 'fulfilled' ? extractChartSeries(chartRes.value) : null;
     const searchQuote = searchRes.status === 'fulfilled' ? searchRes.value?.quotes?.[0] : null;
+    const overviewExchange = typeof searchQuote?.exchange === 'string' && searchQuote.exchange
+        ? searchQuote.exchange
+        : (typeof searchQuote?.exchDisp === 'string' ? searchQuote.exchDisp : '');
+    if (overviewExchange) {
+        symbolExchangeCache.set(sym, overviewExchange);
+    }
     const tsJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
     const benchSeries = benchRes.status === 'fulfilled' ? benchRes.value : [];
     const twseMap = twseRes.status === 'fulfilled' ? twseRes.value : new Map();

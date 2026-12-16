@@ -106,6 +106,32 @@ describe('fetchTextWithFallback and fetchJsonWithFallback', () => {
         expect(globalThis.fetch).toHaveBeenCalledTimes(2);
     });
 
+    it('short-circuits on Worker HTTP 404 and 422 without trying public fallback proxies and exposes consumeLastWorkerStatus', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.example.com/proxy');
+        (globalThis.fetch as ReturnType<typeof vi.fn>)
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 404,
+                text: async () => 'Not Found',
+            })
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 422,
+                text: async () => 'Unprocessable Entity',
+            });
+
+        const { fetchTextWithFallback, fetchViaProxy, consumeLastWorkerStatus } = await import('../proxy');
+        const res404 = await fetchTextWithFallback('https://news-mediator.tradingview.com/missing');
+        expect(res404).toEqual({ text: null });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+        // Using fetchViaProxy + consumeLastWorkerStatus preserves Worker status for callers
+        const directRes = await fetchViaProxy('https://news-mediator.tradingview.com/bad-symbol');
+        expect(directRes).toBeNull();
+        expect(consumeLastWorkerStatus('https://news-mediator.tradingview.com/bad-symbol')).toBe(422);
+        expect(consumeLastWorkerStatus('https://news-mediator.tradingview.com/bad-symbol')).toBeUndefined();
+    });
+
     it('falls through rate-limited or corrupt proxy 1 to proxy 2 and unwraps AllOrigins contents', async () => {
         vi.stubEnv('VITE_CORS_PROXY_URL', '');
         (globalThis.fetch as ReturnType<typeof vi.fn>)
