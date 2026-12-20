@@ -256,15 +256,17 @@ describe('App', () => {
         vi.mocked(useLiveQuery).mockReturnValue([]);
         render(<App />);
 
-        // Initially on Assets tab
+        // Initially on Assets tab, and redundant stats pie chart tab is removed
         expect(screen.getByText('資產清單')).toBeInTheDocument();
+        expect(screen.queryByTestId('tab-stats')).toBeNull();
 
-        // Click Stats tab
-        const statsTab = screen.getByText('數據分析');
-        fireEvent.click(statsTab);
+        // Click Trend tab
+        const trendTab = screen.getByTestId('tab-trend');
+        fireEvent.click(trendTab);
 
-        // Check for stats content
-        expect(screen.getByText('資產配置圖表')).toBeInTheDocument();
+        // Check for trend view heading and active state
+        expect(trendTab.className).toContain('active');
+        expect(screen.getByRole('heading', { name: '資產變化趨勢' })).toBeInTheDocument();
     });
 
     it('should render PerformanceView when performance tab is clicked', async () => {
@@ -359,7 +361,7 @@ describe('App', () => {
         });
     });
 
-    it('renders 6 navigation tabs and opens Terminal from asset card with compact header', async () => {
+    it('renders 5 navigation tabs and opens Terminal from asset card with compact header', async () => {
         localStorage.setItem('google_access_token', 'fake-token');
         localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
         localStorage.setItem('app_language', 'en');
@@ -381,7 +383,7 @@ describe('App', () => {
 
         expect(screen.getByTestId('tab-assets')).toBeInTheDocument();
         expect(screen.getByTestId('tab-terminal')).toBeInTheDocument();
-        expect(screen.getByTestId('tab-stats')).toBeInTheDocument();
+        expect(screen.queryByTestId('tab-stats')).toBeNull();
         expect(screen.getByTestId('tab-trend')).toBeInTheDocument();
         expect(screen.getByTestId('tab-performance')).toBeInTheDocument();
         expect(screen.getByTestId('tab-settings')).toBeInTheDocument();

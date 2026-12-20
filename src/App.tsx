@@ -1,8 +1,7 @@
-import { useState, useEffect, useMemo, useRef, useCallback, Fragment, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from "react";
 import {
   TrendingUp,
   Wallet,
-  PieChart,
   RefreshCw,
   Plus,
   ChevronRight,
@@ -44,10 +43,6 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { WatchlistView } from "./components/WatchlistView";
 import { lazyWithRetry } from "./utils/lazyWithRetry";
 
-const AllocationPieChart = lazyWithRetry(
-  () => import("./components/AllocationPieChart").then((m) => ({ default: m.AllocationPieChart })),
-  "AllocationPieChart",
-);
 const PerformanceView = lazyWithRetry(
   () => import("./components/PerformanceView").then((m) => ({ default: m.PerformanceView })),
   "PerformanceView",
@@ -65,12 +60,6 @@ const TerminalView = lazyWithRetry(
   "TerminalView",
 );
 
-const COLORS = ["#3b82f6", "#6366f1", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#84cc16", "#06b6d4"];
-const MARKET_COLORS: Record<string, string[]> = {
-  TW:     ['#3b82f6', '#2563eb', '#60a5fa', '#1d4ed8', '#93c5fd'],
-  US:     ['#10b981', '#059669', '#34d399', '#047857', '#6ee7b7'],
-  Crypto: ['#f59e0b', '#d97706', '#fbbf24', '#b45309', '#fcd34d'],
-};
 const MARKET_ORDER = ['TW', 'US', 'Crypto'];
 const TREND_RANGE_LABEL_KEYS = {
   '1W': 'range1W',
@@ -79,7 +68,6 @@ const TREND_RANGE_LABEL_KEYS = {
   '1Y': 'range1Y',
   MAX: 'rangeMax',
 } as const;
-const MARKET_LABELS: Record<string, string> = { TW: '台股', US: '美股', Crypto: '加密貨幣' };
 const ASSETS_LIVE_FLUSH_MS = 500;
 const ASSETS_SORT_MODE_KEY = 'assets_sort_mode';
 type AssetSortMode = 'weight' | 'profitPct' | 'profitValue';
@@ -115,8 +103,8 @@ function App() {
   const [editingAsset, setEditingAsset] = useState<any>(null);
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'assets' | 'terminal' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
-  const previousTabRef = useRef<'assets' | 'stats' | 'trend' | 'performance' | 'settings'>('assets');
+  const [activeTab, setActiveTab] = useState<'assets' | 'terminal' | 'trend' | 'performance' | 'settings'>('assets');
+  const previousTabRef = useRef<'assets' | 'trend' | 'performance' | 'settings'>('assets');
   const [terminalSymbol, setTerminalSymbol] = useState<string | null>(null);
   const [isTerminalDetailOpen, setIsTerminalDetailOpen] = useState(false);
   const terminalEntrySourceRef = useRef<'assets' | 'watchlist' | 'other'>('watchlist');
@@ -132,7 +120,6 @@ function App() {
   });
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
-  const [statsView, setStatsView] = useState<'market' | 'asset'>('asset');
   const [userProfile, setUserProfile] = useState<{ name: string, email: string, picture: string } | null>(null);
   const [hideValues, setHideValues] = useState<boolean>(() => {
     return localStorage.getItem("hideValues") === "true";
@@ -1300,12 +1287,6 @@ function App() {
     });
   }, [weightedAssets, marketFilter, assetSortMode]);
 
-  const marketData = effectiveAssets ? [
-    { name: 'TW Stocks', value: effectiveAssets.filter(a => a.market === 'TW').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) },
-    { name: 'US Stocks', value: effectiveAssets.filter(a => a.market === 'US').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
-    { name: 'Crypto', value: effectiveAssets.filter(a => a.market === 'Crypto').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
-  ].filter(d => d.value > 0) : [];
-
   const exchangeTotals = useMemo(() => {
     if (!effectiveAssets) return {};
     return effectiveAssets.reduce((acc, asset) => {
@@ -1330,32 +1311,6 @@ function App() {
     }
     return map;
   }, [sellRecords]);
-
-  const assetData = useMemo(() => {
-    if (!mergedAssets) return [];
-    return mergedAssets
-      .map(asset => ({
-        name: asset.symbol,
-        market: asset.market as 'TW' | 'US' | 'Crypto',
-        value: asset.market === 'TW' ? asset.totalValue : asset.totalValue * exchangeRate,
-      }))
-      .filter(d => d.value > 0)
-      .sort((a, b) => {
-        const oa = MARKET_ORDER.indexOf(a.market); const ob = MARKET_ORDER.indexOf(b.market);
-        const mDiff = (oa === -1 ? 999 : oa) - (ob === -1 ? 999 : ob);
-        return mDiff !== 0 ? mDiff : b.value - a.value;
-      });
-  }, [mergedAssets, exchangeRate]);
-
-  const assetColors = useMemo(() => {
-    const counters: Record<string, number> = { TW: 0, US: 0, Crypto: 0 };
-    return assetData.map(entry => {
-      const palette = MARKET_COLORS[entry.market] ?? COLORS;
-      const idx = counters[entry.market] ?? 0;
-      counters[entry.market] = idx + 1;
-      return palette[idx % palette.length];
-    });
-  }, [assetData]);
 
   const terminalHoldings = useMemo(
     () => mergedAssets.map(a => ({
@@ -2216,99 +2171,6 @@ function App() {
         )
       }
       {
-        activeTab === 'stats' && (
-          <section className="stats-view animate-fade-in">
-            <div className="card chart-container">
-              <div className="stats-header">
-                <h2 className="view-title">{t('allocation')}</h2>
-                <div className="stats-toggle">
-                  <button
-                    data-testid="by-market-btn"
-                    className={`toggle-btn ${statsView === 'market' ? 'active' : ''}`}
-                    onClick={() => setStatsView('market')}
-                  >
-                    {t('byMarket')}
-                  </button>
-                  <button
-                    data-testid="by-asset-btn"
-                    className={`toggle-btn ${statsView === 'asset' ? 'active' : ''}`}
-                    onClick={() => setStatsView('asset')}
-                  >
-                    {t('byAsset')}
-                  </button>
-                </div>
-              </div>
-
-              {(statsView === 'market' ? marketData.length : assetData.length) > 0 ? (
-                <div className="chart-wrapper">
-                  <ErrorBoundary
-                    variant="panel"
-                    language={language}
-                    resetKeys={[activeTab, statsView]}
-                  >
-                    <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
-                      <AllocationPieChart
-                        data={statsView === 'market' ? marketData : assetData}
-                        colors={statsView === 'market' ? COLORS : assetColors}
-                      />
-                    </Suspense>
-                  </ErrorBoundary>
-                  <div className="chart-center-label">
-                    <p className="label">{t('total')}</p>
-                    <p className="amount">${(totalBalance / 1000).toFixed(1)}k</p>
-                  </div>
-
-                  <div className="custom-legend-container">
-                    {statsView === 'market' ? (() => {
-                      const total = marketData.reduce((s, i) => s + i.value, 0);
-                      return marketData.map((entry, index) => {
-                        const percent = total > 0 ? (entry.value / total * 100).toFixed(1) : '0.0';
-                        return (
-                          <div key={entry.name} className="custom-legend-item">
-                            <div className="legend-info">
-                              <span className="legend-color-dot" style={{ background: COLORS[index % COLORS.length] }}></span>
-                              <span className="legend-text">{entry.name}</span>
-                            </div>
-                            <span className="legend-percent">{percent}%</span>
-                          </div>
-                        );
-                      });
-                    })() : (() => {
-                      const total = assetData.reduce((s, i) => s + i.value, 0);
-                      let lastMarket = '';
-                      return assetData.map((entry, index) => {
-                        const showHeader = entry.market !== lastMarket;
-                        lastMarket = entry.market;
-                        const percent = total > 0 ? (entry.value / total * 100).toFixed(1) : '0.0';
-                        return (
-                          <Fragment key={entry.name}>
-                            {showHeader && (
-                              <div className="legend-market-header">{MARKET_LABELS[entry.market] ?? entry.market}</div>
-                            )}
-                            <div className="custom-legend-item">
-                              <div className="legend-info">
-                                <span className="legend-color-dot" style={{ background: assetColors[index] }}></span>
-                                <span className="legend-text">{entry.name}</span>
-                              </div>
-                              <span className="legend-percent">{percent}%</span>
-                            </div>
-                          </Fragment>
-                        );
-                      });
-                    })()}
-                  </div>
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '60px 20px' }}>
-                  <PieChart size={64} color="var(--primary)" style={{ marginBottom: '20px', opacity: 0.5 }} />
-                  <p style={{ color: 'var(--text-muted)' }}>{t('noData')}</p>
-                </div>
-              )}
-            </div>
-          </section>
-        )
-      }
-      {
         activeTab === 'trend' && (
           <section className="trend-view animate-fade-in">
             <div className="card trend-container">
@@ -2589,10 +2451,6 @@ function App() {
           >
             <CandlestickChart size={24} />
             <span className="tab-label">{t('terminal')}</span>
-          </div>
-          <div data-testid="tab-stats" className={`tab-item ${activeTab === 'stats' ? 'active' : ''}`} onClick={() => setActiveTab('stats')}>
-            <PieChart size={24} />
-            <span className="tab-label">{t('stats')}</span>
           </div>
           <div data-testid="tab-trend" className={`tab-item ${activeTab === 'trend' ? 'active' : ''}`} onClick={() => setActiveTab('trend')}>
             <TrendingUp size={24} />
