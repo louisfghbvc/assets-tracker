@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Plus,
   ChevronRight,
-  ArrowUpRight,
+  MoreHorizontal,
   LogOut,
   CloudUpload,
   CloudDownload,
@@ -81,6 +81,17 @@ const TREND_RANGE_LABEL_KEYS = {
 } as const;
 const MARKET_LABELS: Record<string, string> = { TW: '台股', US: '美股', Crypto: '加密貨幣' };
 const ASSETS_LIVE_FLUSH_MS = 500;
+const ASSETS_SORT_MODE_KEY = 'assets_sort_mode';
+type AssetSortMode = 'weight' | 'profitPct' | 'profitValue';
+const VALID_ASSET_SORT_MODES: readonly AssetSortMode[] = ['weight', 'profitPct', 'profitValue'];
+
+function formatWeightPct(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0.0%';
+  if (pct >= 99.95) return '100%';
+  if (pct < 0.1) return '<0.1%';
+  return `${pct.toFixed(1)}%`;
+}
+
 const LIVE_EXCLUDED_SYMBOLS = new Set(['USD', 'TWD', 'USD-USD', 'TWD-USD', 'USDT', 'USDT-USD', 'USDC', 'USDC-USD']);
 
 function App() {
@@ -111,6 +122,16 @@ function App() {
   const terminalEntrySourceRef = useRef<'assets' | 'watchlist' | 'other'>('watchlist');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [marketFilter, setMarketFilter] = useState<string | null>(null);
+  const [assetSortMode, setAssetSortMode] = useState<AssetSortMode>(() => {
+    try {
+      const saved = localStorage.getItem(ASSETS_SORT_MODE_KEY) as AssetSortMode | null;
+      return saved && VALID_ASSET_SORT_MODES.includes(saved) ? saved : 'weight';
+    } catch {
+      return 'weight';
+    }
+  });
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const [statsView, setStatsView] = useState<'market' | 'asset'>('asset');
   const [userProfile, setUserProfile] = useState<{ name: string, email: string, picture: string } | null>(null);
   const [hideValues, setHideValues] = useState<boolean>(() => {
@@ -134,18 +155,40 @@ function App() {
     localStorage.setItem("hideValues", hideValues.toString());
   }, [hideValues]);
 
+  // Persist assetSortMode
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASSETS_SORT_MODE_KEY, assetSortMode);
+    } catch { /* private browsing */ }
+  }, [assetSortMode]);
+
+  // Close header overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!isHeaderMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setIsHeaderMenuOpen(false);
+        setIsLoggingOut(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsHeaderMenuOpen(false);
+        setIsLoggingOut(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isHeaderMenuOpen]);
+
   // Helper to mask values
   const displayValue = (value: string | number, prefix: string = "") => {
     if (hideValues) return "****";
     return typeof value === "number" ? `${prefix}${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : `${prefix}${value}`;
-  };
-
-  const compactDisplayValue = (value: number, prefix: string = "") => {
-    if (hideValues) return "****";
-    if (Math.abs(value) >= 1000) {
-      return `${prefix}${(value / 1000).toFixed(1)}k`;
-    }
-    return `${prefix}${value.toFixed(1)}`;
   };
 
   const openGuide = () => {
@@ -401,40 +444,6 @@ function App() {
   }, [effectiveAssets]);
 
   const exchangeConfigs = useLiveQuery(() => db.exchangeConfigs.toArray());
-
-  const marketStats = useMemo(() => {
-    const stats: Record<string, { totalValue: number, totalCost: number }> = {
-      'TW': { totalValue: 0, totalCost: 0 },
-      'US': { totalValue: 0, totalCost: 0 },
-      'Crypto': { totalValue: 0, totalCost: 0 }
-    };
-
-    effectiveAssets?.forEach(asset => {
-      let market = asset.market;
-      const m = market?.toUpperCase();
-      if (m === 'CRYPTO') market = 'Crypto';
-      else if (m === 'TW') market = 'TW';
-      else if (m === 'US') market = 'US';
-
-      if (stats[market]) {
-        const itemValue = (asset.currentPrice || 0) * asset.quantity;
-        const itemCost = asset.cost * asset.quantity;
-        stats[market].totalValue += itemValue;
-        stats[market].totalCost += itemCost;
-      }
-    });
-
-    return Object.entries(stats).map(([market, val]) => {
-      const profit = val.totalValue - val.totalCost;
-      const profitPercent = val.totalCost !== 0 ? (profit / val.totalCost) * 100 : 0;
-      return {
-        market,
-        totalValue: val.totalValue,
-        profit,
-        profitPercent
-      };
-    });
-  }, [effectiveAssets]);
 
   const fetchExchangeRate = async () => {
     try {
@@ -1217,6 +1226,80 @@ function App() {
   const balanceChange = totalBalance - yesterdayBalance;
   const balanceChangePercent = yesterdayBalance !== 0 ? ((balanceChange / yesterdayBalance) * 100).toFixed(1) : "0.0";
 
+  const weightedAssets = useMemo(() => {
+    return mergedAssets.map(asset => {
+      const fx = asset.market === 'TW' ? 1 : exchangeRate;
+      const valueTwd = asset.totalValue * fx;
+      const costTwd = asset.totalCostBasis * fx;
+      const profitTwd = asset.profit * fx;
+      const weightPct = totalBalance > 0 ? (valueTwd / totalBalance) * 100 : 0;
+      return {
+        ...asset,
+        valueTwd,
+        costTwd,
+        profitTwd,
+        weightPct,
+      };
+    });
+  }, [mergedAssets, exchangeRate, totalBalance]);
+
+  const marketStats = useMemo(() => {
+    const stats: Record<string, { totalValue: number; totalCost: number; count: number }> = {
+      TW: { totalValue: 0, totalCost: 0, count: 0 },
+      US: { totalValue: 0, totalCost: 0, count: 0 },
+      Crypto: { totalValue: 0, totalCost: 0, count: 0 },
+    };
+
+    weightedAssets.forEach(asset => {
+      if (stats[asset.market]) {
+        stats[asset.market].totalValue += asset.totalValue;
+        stats[asset.market].totalCost += asset.totalCostBasis;
+        stats[asset.market].count += 1;
+      }
+    });
+
+    return MARKET_ORDER.map(market => {
+      const val = stats[market];
+      const fx = market === 'TW' ? 1 : exchangeRate;
+      const totalValueTwd = val.totalValue * fx;
+      const profit = val.totalValue - val.totalCost;
+      const profitTwd = profit * fx;
+      const profitPercent = val.totalCost > 0 ? (profit / val.totalCost) * 100 : 0;
+      const sharePct = totalBalance > 0 ? (totalValueTwd / totalBalance) * 100 : 0;
+      return {
+        market,
+        count: val.count,
+        totalValue: val.totalValue,
+        totalValueTwd,
+        profit,
+        profitTwd,
+        profitPercent,
+        sharePct,
+      };
+    });
+  }, [weightedAssets, exchangeRate, totalBalance]);
+
+  const activeMarketStats = useMemo(
+    () => marketStats.filter(stat => stat.count > 0 || marketFilter === stat.market),
+    [marketStats, marketFilter],
+  );
+
+  const filteredSortedAssets = useMemo(() => {
+    const filtered = marketFilter
+      ? weightedAssets.filter(a => a.market === marketFilter)
+      : [...weightedAssets];
+
+    return filtered.sort((a, b) => {
+      if (assetSortMode === 'profitPct') {
+        return (b.profitPercent - a.profitPercent) || (b.valueTwd - a.valueTwd);
+      }
+      if (assetSortMode === 'profitValue') {
+        return (b.profitTwd - a.profitTwd) || (b.valueTwd - a.valueTwd);
+      }
+      return (b.valueTwd - a.valueTwd) || a.symbol.localeCompare(b.symbol);
+    });
+  }, [weightedAssets, marketFilter, assetSortMode]);
+
   const marketData = effectiveAssets ? [
     { name: 'TW Stocks', value: effectiveAssets.filter(a => a.market === 'TW').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) },
     { name: 'US Stocks', value: effectiveAssets.filter(a => a.market === 'US').reduce((s, a) => s + (a.currentPrice || 0) * a.quantity, 0) * exchangeRate },
@@ -1388,77 +1471,13 @@ function App() {
       {activeTab !== 'terminal' && (
         <header className="header animate-fade-in">
           <div className="header-top">
-            <div className="logo-group">
-              <div className="icon-bg">
-                <GanttChartSquare size={32} color="var(--primary)" />
-              </div>
-              <span>AssetTracker</span>
-            </div>
-            <div className="header-actions">
-              {exchangeRate > 1 && (
-                <span className="exchange-rate-badge">{t('exchangeRate')} USD/TWD: {exchangeRate.toFixed(2)}</span>
-              )}
-              {/* syncStatus moved to root for Toast positioning */}
-              <button className="action-btn lang-btn active" onClick={toggleLanguage} data-hint={language === 'zh' ? 'Switch to English' : '切換至中文'}>
-                <span style={{ fontWeight: 800, fontSize: '0.8rem' }}>{language === 'zh' ? '中文' : 'EN'}</span>
-              </button>
-              <button className="action-btn" onClick={handleCloudUpload} data-hint={t('backupToCloud')}>
-                <CloudUpload size={24} />
-              </button>
-              <button className="action-btn" onClick={handleCloudDownload} data-hint={t('restoreFromCloud')}>
-                <CloudDownload size={24} />
-              </button>
-              <button className="action-btn" onClick={handleRefresh} data-hint={t('refreshPrices')}>
-                <RefreshCw size={24} className={isRefreshing ? "spin" : ""} />
-              </button>
-              <button className="action-btn" onClick={openGuide} data-hint={t('userGuide')} data-testid="guide-btn">
-                <HelpCircle size={24} />
-              </button>
-              {userProfile ? (
-                <div
-                  className={`user-profile-badge ${isLoggingOut ? 'confirm-mode' : ''}`}
-                  onClick={() => {
-                    if (isLoggingOut) {
-                      handleLogout();
-                      setIsLoggingOut(false);
-                    } else {
-                      setIsLoggingOut(true);
-                      setTimeout(() => setIsLoggingOut(false), 3000);
-                    }
-                  }}
-                  data-hint={isLoggingOut ? t('confirmLogout') : t('logoutAccount')}
-                >
-                  <img src={userProfile.picture || undefined} alt={userProfile.name} className="user-avatar" referrerPolicy="no-referrer" />
-                  <span className="user-name-text">{isLoggingOut ? t('confirm') : userProfile.name}</span>
+            <div className="header-brand-cluster">
+              <div className="logo-group">
+                <div className="icon-bg">
+                  <GanttChartSquare size={20} color="var(--primary)" />
                 </div>
-              ) : (
-                /* Fallback if userProfile missing but token exists */
-                <button className="action-btn" onClick={handleLogout}>
-                  <LogOut size={24} />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="balance-section">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <p className="balance-label">{t('totalBalance')}</p>
-              <button
-                onClick={() => setHideValues(!hideValues)}
-                data-testid="privacy-toggle"
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  padding: '4px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'var(--text-muted)'
-                }}
-              >
-                {hideValues ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
+                <span>AssetTracker</span>
+              </div>
               {activeTab === 'assets' && mergedAssets.length > 0 && (
                 <button
                   type="button"
@@ -1473,21 +1492,226 @@ function App() {
                 </button>
               )}
             </div>
-            <h1 className={`balance-amount${balanceFlash ? ` balance-flash-${balanceFlash}` : ''}`} data-testid="total-balance">
-              {displayValue(totalBalance, '$')}
-            </h1>
-            <div className="balance-stat">
-              <span className={`stat-value ${Number(balanceChange) >= 0 ? 'positive' : 'negative'}`}>
-                {displayValue(Math.abs(Number(balanceChange)), Number(balanceChange) >= 0 ? '+$' : '$')} ({balanceChangePercent}%)
-              </span>
-              <span className="stat-label">{t('totalProfit')}</span>
+            <div className="header-actions">
+              <button type="button" className="action-btn" onClick={handleRefresh} data-hint={t('refreshPrices')}>
+                <RefreshCw size={18} className={isRefreshing ? "spin" : ""} />
+              </button>
+              <button type="button" className="action-btn lang-btn active" onClick={toggleLanguage} data-hint={language === 'zh' ? 'Switch to English' : '切換至中文'}>
+                <span style={{ fontWeight: 800, fontSize: '0.72rem' }}>{language === 'zh' ? '中文' : 'EN'}</span>
+              </button>
+              <div className="header-more-wrapper" ref={headerMenuRef}>
+                <button
+                  type="button"
+                  className={`action-btn header-more-btn${isHeaderMenuOpen ? ' active' : ''}`}
+                  data-testid="header-more-btn"
+                  aria-label={t('moreActions')}
+                  aria-haspopup="menu"
+                  aria-expanded={isHeaderMenuOpen}
+                  onClick={() => {
+                    setIsHeaderMenuOpen(prev => !prev);
+                    setIsLoggingOut(false);
+                  }}
+                >
+                  <MoreHorizontal size={18} />
+                </button>
+                {isHeaderMenuOpen && (
+                  <div className="header-more-menu" role="menu" data-testid="header-more-menu">
+                    {userProfile && (
+                      <div className="header-more-profile">
+                        {userProfile.picture ? (
+                          <img src={userProfile.picture} alt={userProfile.name} className="user-avatar" referrerPolicy="no-referrer" />
+                        ) : (
+                          <div className="header-more-avatar-fallback" aria-hidden="true">
+                            {(userProfile.name?.trim()?.charAt(0) || '?').toUpperCase()}
+                          </div>
+                        )}
+                        <div className="header-more-profile-text">
+                          <span className="header-more-name">{userProfile.name}</span>
+                          {userProfile.email && <span className="header-more-email">{userProfile.email}</span>}
+                        </div>
+                      </div>
+                    )}
+                    {exchangeRate > 1 && (
+                      <div className="header-more-fx">
+                        <span>{t('exchangeRate')} USD/TWD</span>
+                        <strong>{exchangeRate.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-more-item"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        handleCloudUpload();
+                      }}
+                    >
+                      <CloudUpload size={16} />
+                      <span>{t('backupToCloud')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-more-item"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        handleCloudDownload();
+                      }}
+                    >
+                      <CloudDownload size={16} />
+                      <span>{t('restoreFromCloud')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-more-item"
+                      data-testid="guide-btn"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        openGuide();
+                      }}
+                    >
+                      <HelpCircle size={16} />
+                      <span>{t('userGuide')}</span>
+                    </button>
+                    <div className="header-more-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`header-more-item danger${isLoggingOut ? ' confirm-mode' : ''}`}
+                      data-testid="header-logout-btn"
+                      onClick={() => {
+                        if (isLoggingOut) {
+                          handleLogout();
+                          setIsLoggingOut(false);
+                          setIsHeaderMenuOpen(false);
+                        } else {
+                          setIsLoggingOut(true);
+                          setTimeout(() => setIsLoggingOut(false), 3000);
+                        }
+                      }}
+                    >
+                      <LogOut size={16} />
+                      <span>{isLoggingOut ? t('confirmLogout') : t('logoutAccount')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              {activeTab === 'assets' && (
+                <button
+                  type="button"
+                  className="action-btn header-add-btn"
+                  data-testid="header-add-btn"
+                  title={t('addNewAsset')}
+                  aria-label={t('addNewAsset')}
+                  onClick={async () => {
+                    if (await requireAuth()) setIsModalOpen(true);
+                  }}
+                >
+                  <Plus size={18} />
+                </button>
+              )}
             </div>
-            {totalRealizedGainTWD !== null && (
-              <div className="balance-stat" style={{ marginTop: '4px' }}>
-                <span className={`stat-value ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '0.85em' }}>
-                  {t('realized')} {totalRealizedGainTWD >= 0 ? '+' : ''}{displayValue(totalRealizedGainTWD, '$')} TWD
+          </div>
+
+          <div className="balance-section balance-hero-card">
+            <div className="balance-hero-top">
+              <div className="balance-hero-label-group">
+                <p className="balance-label">{t('totalBalance')}</p>
+                <button
+                  type="button"
+                  className="privacy-eye-btn"
+                  onClick={() => setHideValues(!hideValues)}
+                  data-testid="privacy-toggle"
+                  aria-label={hideValues ? 'Show values' : 'Hide values'}
+                >
+                  {hideValues ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              {totalRealizedGainTWD !== null && (
+                <span className={`balance-realized-pill ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`}>
+                  {t('realized')}{' '}
+                  {hideValues
+                    ? '****'
+                    : `${totalRealizedGainTWD >= 0 ? '+' : '-'}$${Math.abs(totalRealizedGainTWD).toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
                 </span>
-                <span className="stat-label" style={{ fontSize: '0.75em' }}>{t('soldLabel')}</span>
+              )}
+            </div>
+
+            <div className="balance-hero-main">
+              <h1 className={`balance-amount${balanceFlash ? ` balance-flash-${balanceFlash}` : ''}`} data-testid="total-balance">
+                {displayValue(totalBalance, '$')}
+              </h1>
+              <div className="balance-stat">
+                <span className={`stat-value ${Number(balanceChange) >= 0 ? 'positive' : 'negative'}`}>
+                  {displayValue(Math.abs(Number(balanceChange)), Number(balanceChange) >= 0 ? '+$' : '-$')} ({Number(balanceChange) >= 0 ? '+' : ''}{balanceChangePercent}%)
+                </span>
+                <span className="stat-label">{t('totalProfit')}</span>
+                {exchangeRate > 1 && (
+                  <span className="balance-fx-chip">USD/TWD {exchangeRate.toFixed(2)}</span>
+                )}
+              </div>
+            </div>
+
+            {activeTab === 'assets' && activeMarketStats.length > 0 && (
+              <div className="balance-allocation-wrap">
+                <div className="portfolio-alloc-bar" data-testid="portfolio-allocation-bar">
+                  {activeMarketStats.filter(stat => stat.sharePct > 0).map(stat => {
+                    const label = stat.market === 'TW' ? t('marketChipTW') : stat.market === 'US' ? t('marketChipUS') : t('marketChipCrypto');
+                    return (
+                      <button
+                        key={stat.market}
+                        type="button"
+                        className={`alloc-segment market-${stat.market.toLowerCase()}${marketFilter && marketFilter !== stat.market ? ' dimmed' : ''}`}
+                        style={{ width: `${stat.sharePct}%` }}
+                        data-testid={`alloc-segment-${stat.market}`}
+                        title={`${label} ${formatWeightPct(stat.sharePct)}`}
+                        aria-label={`${label} ${formatWeightPct(stat.sharePct)}`}
+                        onClick={() => setMarketFilter(prev => prev === stat.market ? null : stat.market)}
+                      />
+                    );
+                  })}
+                </div>
+                <div
+                  className="market-filter-chips"
+                  style={{ '--chip-cols': activeMarketStats.length + 1 } as React.CSSProperties}
+                >
+                  <button
+                    type="button"
+                    className={`market-chip${marketFilter === null ? ' active' : ''}`}
+                    data-testid="market-chip-all"
+                    aria-pressed={marketFilter === null}
+                    onClick={() => setMarketFilter(null)}
+                  >
+                    <span className="market-chip-label">{t('allMarkets')}</span>
+                    <span className="market-chip-weight">100%</span>
+                    <span className={`market-chip-pnl ${Number(balanceChange) >= 0 ? 'positive' : 'negative'}`}>
+                      {Number(balanceChange) >= 0 ? '+' : ''}{balanceChangePercent}%
+                    </span>
+                  </button>
+                  {activeMarketStats.map(stat => {
+                    const label = stat.market === 'TW' ? t('marketChipTW') : stat.market === 'US' ? t('marketChipUS') : t('marketChipCrypto');
+                    return (
+                      <button
+                        key={stat.market}
+                        type="button"
+                        className={`market-chip market-${stat.market.toLowerCase()}${marketFilter === stat.market ? ' active' : ''}`}
+                        data-testid={`market-chip-${stat.market}`}
+                        aria-pressed={marketFilter === stat.market}
+                        onClick={() => setMarketFilter(prev => prev === stat.market ? null : stat.market)}
+                      >
+                        <span className="market-chip-label">
+                          <span className={`market-dot market-${stat.market.toLowerCase()}`} aria-hidden="true" />
+                          <span>{label}</span>
+                        </span>
+                        <span className="market-chip-weight">{formatWeightPct(stat.sharePct)}</span>
+                        <span className={`market-chip-pnl ${stat.profitPercent >= 0 ? 'positive' : 'negative'}`}>
+                          {stat.profitPercent >= 0 ? '+' : ''}{stat.profitPercent.toFixed(1)}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -1522,68 +1746,75 @@ function App() {
       {
         activeTab === 'assets' && (
           <>
-            {/* Quick Stats */}
-            <section className="stats-grid animate-fade-in" style={{ animationDelay: '0.1s' }}>
-              {marketStats.map((stat) => (
-                <div
-                  key={stat.market}
-                  className={`stat-card ${marketFilter === stat.market ? 'active' : ''}`}
-                  onClick={() => setMarketFilter(prev => prev === stat.market ? null : stat.market)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <div className={`stat-icon ${stat.market.toLowerCase()}`}><ArrowUpRight size={20} /></div>
-                  <div className="stat-card-content">
-                    <div className="stat-card-header">
-                      <p className="stat-card-label">{stat.market === 'TW' ? t('twStocks') : stat.market === 'US' ? t('usStocks') : t('crypto')}</p>
-                      <span className={`stat-card-pct ${stat.profitPercent >= 0 ? 'positive' : 'negative'}`}>
-                        {compactDisplayValue(Math.abs(stat.profit), stat.profit >= 0 ? '+$' : '$')} ({stat.profitPercent >= 0 ? '+' : ''}{stat.profitPercent.toFixed(1)}%)
-                      </span>
-                    </div>
-                    <p className="stat-card-value">
-                      {hideValues ? '****' : `$${(stat.totalValue / (stat.market === 'TW' ? 1000 : 1)).toFixed(1)}${stat.market === 'TW' ? 'k' : ''}`}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </section>
-
             {/* Assets List */}
-            <section className="assets-section animate-fade-in" style={{ animationDelay: '0.2s' }}>
-              <div className="section-header">
-                <h2>{t('yourAssets')}</h2>
-                <button className="add-btn" onClick={async () => {
-                  if (await requireAuth()) setIsModalOpen(true);
-                }}>
-                  <Plus size={24} />
-                </button>
+            <section className="assets-section animate-fade-in" style={{ animationDelay: '0.1s' }}>
+              <div className="section-header assets-section-header">
+                <h2 className="assets-section-title">
+                  <span>{t('yourAssets')}</span>
+                  {filteredSortedAssets.length > 0 && (
+                    <span className="assets-count-badge">{filteredSortedAssets.length}</span>
+                  )}
+                </h2>
+                {weightedAssets.length > 0 && (
+                  <div className="asset-sort-bar" role="group" aria-label="Sort holdings">
+                    {([
+                      { mode: 'weight', label: t('sortByWeight') },
+                      { mode: 'profitPct', label: t('sortByReturn') },
+                      { mode: 'profitValue', label: t('sortByPnl') },
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        className={`sort-pill${assetSortMode === opt.mode ? ' active' : ''}`}
+                        data-testid={`asset-sort-${opt.mode}`}
+                        aria-pressed={assetSortMode === opt.mode}
+                        onClick={() => setAssetSortMode(opt.mode)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="assets-list">
-                {mergedAssets?.filter(a => !marketFilter || a.market === marketFilter).map((asset) => (
+                {filteredSortedAssets.map((asset) => {
+                  const marketTag = asset.market === 'TW'
+                    ? t('marketChipTW')
+                    : asset.market === 'US'
+                      ? t('marketChipUS')
+                      : asset.market === 'Crypto'
+                        ? t('marketChipCrypto')
+                        : asset.market;
+                  const extQuote = asset.market === 'US'
+                    ? extendedQuotes[asset.symbol.trim().toUpperCase()]
+                    : undefined;
+                  return (
                   <div
                     key={asset.symbol}
-                    className={`asset-item ${expandedSymbol === asset.symbol ? 'expanded' : ''}`}
+                    data-symbol={asset.symbol}
+                    className={`asset-item market-${asset.market.toLowerCase()} ${expandedSymbol === asset.symbol ? 'expanded' : ''}`}
                     onClick={() => setExpandedSymbol(expandedSymbol === asset.symbol ? null : asset.symbol)}
                   >
-                    <div className="asset-summary">
-                      <div className="asset-icon">
-                        <AssetLogo
-                          symbol={asset.symbol}
-                          market={asset.market}
-                          fallbackIcon={asset.market === 'TW' ? <TrendingUp size={24} /> : asset.market === 'US' ? <TrendingUp size={24} /> : <Wallet size={24} />}
-                        />
-                      </div>
-                      <div className="asset-info">
-                        <p className="asset-name">{asset.name}</p>
-                        <p className="asset-symbol">{asset.symbol}</p>
-                      </div>
-                      <div className="asset-market">
-                        <div className="asset-value-group">
-                          <p className={`asset-price${assetFlashMap[asset.symbol] ? ` flash-${assetFlashMap[asset.symbol]}` : ''}`}>
-                            {displayValue(asset.totalValue, '$')}
-                            <span className="currency-unit"> {asset.market === 'TW' ? 'TWD' : 'USD'}</span>
-                          </p>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <div className="asset-summary broker-row">
+                      <div className="broker-row-main">
+                        <div className="asset-icon">
+                          <AssetLogo
+                            symbol={asset.symbol}
+                            market={asset.market}
+                            fallbackIcon={asset.market === 'TW' ? <TrendingUp size={20} /> : asset.market === 'US' ? <TrendingUp size={20} /> : <Wallet size={20} />}
+                          />
+                        </div>
+                        <div className="asset-info">
+                          <div className="asset-title-line">
+                            <span className="asset-symbol-primary">{asset.symbol}</span>
+                            <span
+                              className={`asset-weight-pill market-${asset.market.toLowerCase()}`}
+                              data-testid={`asset-weight-${asset.symbol}`}
+                              title={t('portfolioWeight')}
+                            >
+                              {formatWeightPct(asset.weightPct)}
+                            </span>
                             {asset.items.some(i => i.source === 'pionex' || i.source === 'bitopro') && (
                               <span
                                 className="source-badge"
@@ -1594,12 +1825,24 @@ function App() {
                                 {asset.items.find(i => i.source === 'pionex') ? 'P' : 'B'}
                               </span>
                             )}
-                            <span className={`asset-profit-badge ${asset.profitPercent >= 0 ? 'positive' : 'negative'}`}>
-                              {displayValue(Math.abs(asset.profit), asset.profit >= 0 ? '+$' : '$')} ({asset.profitPercent >= 0 ? '+' : ''}{asset.profitPercent.toFixed(1)}%)
-                            </span>
                           </div>
+                          <p className="asset-name">{asset.name}</p>
                         </div>
-                        <p
+                        <div className="asset-market">
+                          <p className={`asset-price${assetFlashMap[asset.symbol] ? ` flash-${assetFlashMap[asset.symbol]}` : ''}`}>
+                            {displayValue(asset.totalValue, '$')}
+                            <span className="currency-unit"> {asset.market === 'TW' ? 'TWD' : 'USD'}</span>
+                          </p>
+                          <span className={`asset-profit-inline ${asset.profitPercent >= 0 ? 'positive' : 'negative'}`}>
+                            {displayValue(Math.abs(asset.profit), asset.profit >= 0 ? '+$' : '-$')} ({asset.profitPercent >= 0 ? '+' : ''}{asset.profitPercent.toFixed(1)}%)
+                          </span>
+                        </div>
+                        <ChevronRight size={16} className={`expand-chevron ${expandedSymbol === asset.symbol ? 'rotated' : ''}`} />
+                      </div>
+
+                      <div className="broker-row-quote">
+                        <button
+                          type="button"
                           className="market-per-unit clickable"
                           data-testid={`open-terminal-price-${asset.symbol}`}
                           onClick={(e) => {
@@ -1608,14 +1851,15 @@ function App() {
                           }}
                           title={t('openInTerminal')}
                         >
-                          <CandlestickChart size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
-                          {displayValue(asset.currentPrice || 0, '$')} {t('perUnit')}
-                        </p>
-                        {asset.market === 'US' && (() => {
-                          const ext = extendedQuotes[asset.symbol.trim().toUpperCase()];
-                          if (!ext) return null;
-                          const isUp = ext.changePercent > 0;
-                          const isDown = ext.changePercent < 0;
+                          <CandlestickChart size={12} />
+                          <span>
+                            ${(asset.currentPrice || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </span>
+                          <span className="unit-suffix">{t('perUnit')}</span>
+                        </button>
+                        {extQuote ? (() => {
+                          const isUp = extQuote.changePercent > 0;
+                          const isDown = extQuote.changePercent < 0;
                           return (
                             <p
                               className="asset-ext-quote"
@@ -1626,66 +1870,47 @@ function App() {
                               }}
                               title={t('openInTerminal')}
                             >
-                              <span className={`ext-session-icon ${ext.session}`} aria-hidden="true">
-                                {ext.session === 'pre'
+                              <span className={`ext-session-icon ${extQuote.session}`} aria-hidden="true">
+                                {extQuote.session === 'pre'
                                   ? <Sun size={11} />
-                                  : ext.session === 'overnight'
+                                  : extQuote.session === 'overnight'
                                     ? <Moon size={11} fill="currentColor" />
                                     : <Moon size={11} />}
                               </span>
                               <span>
-                                {ext.session === 'pre'
+                                {extQuote.session === 'pre'
                                   ? t('preMarket')
-                                  : ext.session === 'overnight'
+                                  : extQuote.session === 'overnight'
                                     ? t('overnightMarket')
                                     : t('afterHours')}
                               </span>
                               <span className="ext-price">
-                                {displayValue(
-                                  ext.price.toLocaleString(undefined, {
-                                    minimumFractionDigits: 2,
-                                    maximumFractionDigits: 2,
-                                  }),
-                                  '$',
-                                )}
+                                ${extQuote.price.toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
                               </span>
                               <span className={`ext-delta ${isUp ? 'positive' : isDown ? 'negative' : ''}`}>
-                                ({isUp ? '+' : ''}{ext.changePercent.toFixed(2)}%)
+                                ({isUp ? '+' : ''}{extQuote.changePercent.toFixed(2)}%)
                               </span>
                             </p>
                           );
-                        })()}
+                        })() : (
+                          <span className={`market-mini-tag market-${asset.market.toLowerCase()}`}>{marketTag}</span>
+                        )}
                       </div>
-                      <div className="asset-actions">
-                        <button
-                          className={`delete-item-btn ${deletingSymbol === asset.symbol ? 'confirm-mode' : ''}`}
-                          title={deletingSymbol === asset.symbol ? t('confirmDeletion') : t('deleteAsset')}
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            if (!(await requireAuth())) return;
-                            if (deletingSymbol === asset.symbol) {
-                              handleDeleteSymbol(asset.symbol);
-                            } else {
-                              setDeletingSymbol(asset.symbol);
-                              setTimeout(() => {
-                                setDeletingSymbol(current => current === asset.symbol ? null : current);
-                              }, 3000);
-                            }
-                          }}
-                        >
-                          {deletingSymbol === asset.symbol ? (
-                            <span className="confirm-text">{t('confirm')}</span>
-                          ) : (
-                            <Trash2 size={22} color="white" />
-                          )}
-                        </button>
-                        <ChevronRight size={20} className={`expand-chevron ${expandedSymbol === asset.symbol ? 'rotated' : ''}`} />
+
+                      <div className="asset-weight-track" aria-hidden="true">
+                        <div
+                          className={`asset-weight-fill market-${asset.market.toLowerCase()}`}
+                          style={{ width: `${asset.weightPct > 0 ? Math.max(1.5, Math.min(100, asset.weightPct)) : 0}%` }}
+                        />
                       </div>
                     </div>
 
                     {expandedSymbol === asset.symbol && (
-                      <div className="asset-details-expanded animate-slide-down">
-                        <div className="position-summary">
+                      <div className="asset-details-expanded animate-slide-down" onClick={(e) => e.stopPropagation()}>
+                        <div className={`position-summary${asset.market !== 'TW' ? ' has-twd' : ''}`}>
                           <div className="summary-stat">
                             <span className="label">{t('totalQuantity')}</span>
                             <span className="value">{displayValue(asset.quantity)}</span>
@@ -1702,20 +1927,51 @@ function App() {
                               {displayValue(asset.totalCostBasis, '$')}
                             </span>
                           </div>
+                          {asset.market !== 'TW' && (
+                            <div className="summary-stat">
+                              <span className="label">{t('twdEquivalent')}</span>
+                              <span className="value">
+                                {hideValues ? '****' : `$${asset.valueTwd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                              </span>
+                            </div>
+                          )}
                         </div>
 
-                        <button
-                          type="button"
-                          className="open-terminal-btn"
-                          data-testid={`open-terminal-${asset.symbol}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openInTerminal(asset.symbol);
-                          }}
-                        >
-                          <CandlestickChart size={16} />
-                          <span>{t('openInTerminal')}</span>
-                        </button>
+                        <div className="expanded-action-row">
+                          <button
+                            type="button"
+                            className="open-terminal-btn"
+                            data-testid={`open-terminal-${asset.symbol}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openInTerminal(asset.symbol);
+                            }}
+                          >
+                            <CandlestickChart size={16} />
+                            <span>{t('openInTerminal')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`delete-item-btn drawer-delete-btn ${deletingSymbol === asset.symbol ? 'confirm-mode' : ''}`}
+                            data-testid={`delete-symbol-${asset.symbol}`}
+                            title={deletingSymbol === asset.symbol ? t('confirmDeletion') : t('deleteAsset')}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (!(await requireAuth())) return;
+                              if (deletingSymbol === asset.symbol) {
+                                handleDeleteSymbol(asset.symbol);
+                              } else {
+                                setDeletingSymbol(asset.symbol);
+                                setTimeout(() => {
+                                  setDeletingSymbol(current => current === asset.symbol ? null : current);
+                                }, 3000);
+                              }
+                            }}
+                          >
+                            <Trash2 size={15} />
+                            <span className="confirm-text">{deletingSymbol === asset.symbol ? t('confirm') : t('deleteAsset')}</span>
+                          </button>
+                        </div>
 
                         <div className="records-list">
                           <p className="records-header">{t('individualRecords')}</p>
@@ -1807,7 +2063,8 @@ function App() {
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
                 {assets?.length === 0 && (
                   <div className="empty-state" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                     <p>{t('noAssets')}</p>

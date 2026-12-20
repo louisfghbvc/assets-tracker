@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import App from '../App';
 
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -782,5 +782,217 @@ describe('App', () => {
                 changes: expect.objectContaining({ currentPrice: 140 }),
             }),
         ]);
+    });
+
+    it('calculates TWD-unified portfolio weight percentages and filters by market chips while preserving total-portfolio weights', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        const rateSpy = vi.spyOn(priceService, 'fetchExchangeRate').mockResolvedValue(32.5);
+        try {
+            // Total TWD = 1,000,000 + (100 * 100 * 32.5 = 325,000) + (0.1 * 50,000 * 32.5 = 162,500) = 1,487,500
+            // 2330: 67.2%, NVDA: 21.8%, BTC: 10.9%
+            const mockAssets = [
+                { id: 1, symbol: '2330', name: 'TSMC', market: 'TW', quantity: 1000, currentPrice: 1000, cost: 800, type: 'stock', source: 'manual' },
+                { id: 2, symbol: 'NVDA', name: 'NVIDIA', market: 'US', quantity: 100, currentPrice: 100, cost: 50, type: 'stock', source: 'manual' },
+                { id: 3, symbol: 'BTC', name: 'Bitcoin', market: 'Crypto', quantity: 0.1, currentPrice: 50000, cost: 40000, type: 'crypto', source: 'manual' },
+            ];
+            vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+                const key = fn.toString();
+                if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+                if (key.includes('history') || key.includes('History')) return [];
+                if (key.includes('exchangeConfigs')) return [];
+                return mockAssets;
+            });
+
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            expect(screen.getByTestId('asset-weight-2330')).toHaveTextContent('67.2%');
+            expect(screen.getByTestId('asset-weight-NVDA')).toHaveTextContent('21.8%');
+            expect(screen.getByTestId('asset-weight-BTC')).toHaveTextContent('10.9%');
+
+            expect(screen.getByTestId('market-chip-TW')).toHaveTextContent('67.2%');
+            expect(screen.getByTestId('market-chip-US')).toHaveTextContent('21.8%');
+            expect(screen.getByTestId('market-chip-Crypto')).toHaveTextContent('10.9%');
+
+            // Filter to US -> only NVDA remains, yet weight % stays based on total portfolio (21.8%)
+            fireEvent.click(screen.getByTestId('market-chip-US'));
+            expect(document.querySelectorAll('.asset-item').length).toBe(1);
+            expect(screen.getByTestId('asset-weight-NVDA')).toHaveTextContent('21.8%');
+            expect(screen.getByTestId('alloc-segment-TW').className).toContain('dimmed');
+            expect(screen.getByTestId('alloc-segment-US').className).not.toContain('dimmed');
+
+            // Filter to TW, then Crypto, then back to All
+            fireEvent.click(screen.getByTestId('market-chip-TW'));
+            expect(document.querySelector('.asset-item')?.getAttribute('data-symbol')).toBe('2330');
+
+            fireEvent.click(screen.getByTestId('market-chip-Crypto'));
+            expect(document.querySelector('.asset-item')?.getAttribute('data-symbol')).toBe('BTC');
+
+            fireEvent.click(screen.getByTestId('market-chip-all'));
+            expect(document.querySelectorAll('.asset-item').length).toBe(3);
+        } finally {
+            rateSpy.mockRestore();
+        }
+    });
+
+    it('keeps holding weight %, return %, and unit price visible when Privacy Mode masks dollar values', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        const rateSpy = vi.spyOn(priceService, 'fetchExchangeRate').mockResolvedValue(32.5);
+        try {
+            const mockAssets = [
+                { id: 1, symbol: '2330', name: 'TSMC', market: 'TW', quantity: 1000, currentPrice: 1000, cost: 800, type: 'stock', source: 'manual' },
+                { id: 2, symbol: 'NVDA', name: 'NVIDIA', market: 'US', quantity: 100, currentPrice: 100, cost: 50, type: 'stock', source: 'manual' },
+            ];
+            vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+                const key = fn.toString();
+                if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+                if (key.includes('history') || key.includes('History')) return [];
+                if (key.includes('exchangeConfigs')) return [];
+                return mockAssets;
+            });
+
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            fireEvent.click(screen.getByTestId('privacy-toggle'));
+
+            expect(screen.getByTestId('total-balance').textContent).toBe('****');
+            const nvdaCard = document.querySelector('.asset-item[data-symbol="NVDA"]')!;
+            expect(nvdaCard.querySelector('.asset-price')?.textContent).toContain('****');
+            expect(nvdaCard.querySelector('.asset-profit-inline')?.textContent).toContain('****');
+            expect(nvdaCard.querySelector('.asset-profit-inline')?.textContent).toContain('(+100.0%)');
+            expect(screen.getByTestId('asset-weight-NVDA')).toHaveTextContent('24.5%');
+            expect(screen.getByTestId('open-terminal-price-NVDA')).toHaveTextContent('$100');
+        } finally {
+            rateSpy.mockRestore();
+        }
+    });
+
+    it('reorders holding cards when switching sort pills (weight -> return % -> P&L TWD)', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        localStorage.removeItem('assets_sort_mode');
+        // 2330: value=1,000,000 TWD, profit=+200,000 TWD (+25%)
+        // NVDA: value=325,000 TWD, profit=+162,500 TWD (+100%)
+        // BTC:  value=487,500 TWD, profit=+292,500 TWD (+150%) -> wait make profitTwd distinct across all 3:
+        //   2330: value=1,000,000 TWD, cost=900,000 -> profit=+100,000 TWD (+11.1%)
+        //   NVDA: value=325,000 TWD, cost=162,500 -> profit=+162,500 TWD (+100.0%)
+        //   BTC:  value=487,500 TWD, cost=260,000 -> profit=+227,500 TWD (+87.5%)
+        // Weight order: 2330 (1M) > BTC (487.5k) > NVDA (325k)
+        // Return % order: NVDA (100%) > BTC (87.5%) > 2330 (11.1%)
+        // P&L TWD order: BTC (+227.5k) > NVDA (+162.5k) > 2330 (+100k)
+        const mockAssets = [
+            { id: 1, symbol: '2330', name: 'TSMC', market: 'TW', quantity: 1000, currentPrice: 1000, cost: 900, type: 'stock', source: 'manual' },
+            { id: 2, symbol: 'NVDA', name: 'NVIDIA', market: 'US', quantity: 100, currentPrice: 100, cost: 50, type: 'stock', source: 'manual' },
+            { id: 3, symbol: 'BTC', name: 'Bitcoin', market: 'Crypto', quantity: 0.3, currentPrice: 50000, cost: 26666.6666667, type: 'crypto', source: 'manual' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+
+        render(<App />);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        const getOrder = () => Array.from(document.querySelectorAll('.asset-item')).map(el => el.getAttribute('data-symbol'));
+
+        expect(getOrder()).toEqual(['2330', 'BTC', 'NVDA']);
+
+        fireEvent.click(screen.getByTestId('asset-sort-profitPct'));
+        expect(getOrder()).toEqual(['NVDA', 'BTC', '2330']);
+
+        fireEvent.click(screen.getByTestId('asset-sort-profitValue'));
+        expect(getOrder()).toEqual(['BTC', 'NVDA', '2330']);
+    });
+
+    it('hides delete symbol button while collapsed and supports 2-step delete inside the expanded drawer', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Test User', email: 'test@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        const mockAssets = [
+            { id: 7, symbol: 'AAPL', name: 'Apple', market: 'US', quantity: 10, currentPrice: 185, cost: 150, type: 'stock', source: 'manual' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        const equalsMock = vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue(mockAssets),
+        });
+        const whereSpy = vi.spyOn(db.assets, 'where').mockReturnValue({ equals: equalsMock } as any);
+        const deleteSpy = vi.spyOn(db.assets, 'delete').mockResolvedValue(undefined as any);
+
+        render(<App />);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        // Collapsed -> delete button must NOT exist in the DOM
+        expect(screen.queryByTestId('delete-symbol-AAPL')).toBeNull();
+
+        // Expand card -> delete button appears inside drawer
+        fireEvent.click(document.querySelector('.asset-item[data-symbol="AAPL"]')!);
+        const deleteBtn = screen.getByTestId('delete-symbol-AAPL');
+        expect(deleteBtn).toBeInTheDocument();
+
+        // First click enters confirm mode without deleting
+        await act(async () => {
+            fireEvent.click(deleteBtn);
+        });
+        expect(deleteBtn.className).toContain('confirm-mode');
+        expect(deleteSpy).not.toHaveBeenCalled();
+
+        // Second click executes deletion
+        fireEvent.click(deleteBtn);
+        await waitFor(() => {
+            expect(whereSpy).toHaveBeenCalledWith('symbol');
+            expect(equalsMock).toHaveBeenCalledWith('AAPL');
+            expect(deleteSpy).toHaveBeenCalledWith(7);
+        });
+        whereSpy.mockRestore();
+        deleteSpy.mockRestore();
+    });
+
+    it('opens the header overflow menu with FX rate, backup/restore, guide, and logout and closes on Escape', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Alice', email: 'alice@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        vi.mocked(useLiveQuery).mockReturnValue([]);
+
+        render(<App />);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(screen.queryByTestId('header-more-menu')).toBeNull();
+
+        fireEvent.click(screen.getByTestId('header-more-btn'));
+        const menu = screen.getByTestId('header-more-menu');
+        expect(menu).toHaveTextContent('Alice');
+        expect(menu).toHaveTextContent('USD/TWD');
+        expect(menu).toHaveTextContent('備份資料至雲端');
+        expect(menu).toHaveTextContent('從雲端還原資料');
+        expect(screen.getByTestId('guide-btn')).toBeInTheDocument();
+        expect(screen.getByTestId('header-logout-btn')).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByTestId('header-more-menu')).toBeNull();
     });
 });
