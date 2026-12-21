@@ -93,15 +93,15 @@ function getChartChromeColors(isLight: boolean) {
         };
     }
     return {
-        textColor: '#b5afa4',
-        separatorColor: 'rgba(235, 228, 214, 0.14)',
-        separatorHoverColor: 'rgba(235, 228, 214, 0.25)',
-        vertLines: 'rgba(235, 228, 214, 0.045)',
-        horzLines: 'rgba(235, 228, 214, 0.08)',
-        labelBg: '#3b6ea5',
-        pillBg: 'rgba(23, 22, 19, 0.92)',
-        pillBorder: 'rgba(235, 228, 214, 0.14)',
-        subText: '#9e988d',
+        textColor: 'rgba(255, 255, 255, 0.72)',
+        separatorColor: 'rgba(255, 255, 255, 0.14)',
+        separatorHoverColor: 'rgba(255, 255, 255, 0.25)',
+        vertLines: 'rgba(255, 255, 255, 0.04)',
+        horzLines: 'rgba(255, 255, 255, 0.08)',
+        labelBg: '#3b82f6',
+        pillBg: 'rgba(13, 16, 22, 0.92)',
+        pillBorder: 'rgba(255, 255, 255, 0.14)',
+        subText: '#94a3b8',
     };
 }
 

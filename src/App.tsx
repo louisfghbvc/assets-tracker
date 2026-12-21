@@ -167,7 +167,7 @@ function App() {
     document.documentElement.style.colorScheme = appTheme;
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
-      themeColorMeta.setAttribute('content', appTheme === 'light' ? '#f3efe6' : '#151412');
+      themeColorMeta.setAttribute('content', appTheme === 'light' ? '#f3efe6' : '#0c0c0e');
     }
     const statusBarMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
     if (statusBarMeta) {

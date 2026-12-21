@@ -10,54 +10,55 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  /* Eye-Comfort Dark Default: Warm Charcoal (暖炭黑) */
-  --background: #151412;
-  --surface: #1e1d19;
-  --surface-hover: #25241f;
-  --hero-bg: #1b1a16;
-  --popover-bg: rgba(28, 27, 23, 0.98);
-  --modal-bg: #1b1a16;
-  --modal-overlay: rgba(12, 11, 10, 0.84);
-  --input-bg: #131210;
-  --tab-bar-bg: rgba(27, 26, 22, 0.92);
-  --terminal-bg: #131210;
-  --terminal-stage-bg: #171613;
+  /* Classic Obsidian Dark (original palette from 37639a8) */
+  --background: #08070b;
+  --surface: #121217;
+  --surface-hover: #1e1e26;
+  --card-row-bg: rgba(255, 255, 255, 0.032);
+  --hero-bg: rgba(255, 255, 255, 0.032);
+  --popover-bg: rgba(17, 20, 29, 0.98);
+  --modal-bg: #11100f;
+  --modal-overlay: rgba(0, 0, 0, 0.88);
+  --input-bg: #000000;
+  --tab-bar-bg: rgba(22, 22, 26, 0.84);
+  --terminal-bg: #0a0c10;
+  --terminal-stage-bg: #0d1016;
 
-  --text-main: #ece7de;
-  --text-sub: #b5afa4;
-  --text-muted: #9e988d;
+  --text-main: #f8fafc;
+  --text-sub: #cbd5e1;
+  --text-muted: #94a3b8;
 
-  --primary: #7aa2d4;
-  --primary-rgb: 122, 162, 212;
-  --primary-glow: rgba(122, 162, 212, 0.28);
-  --on-primary: #151412;
-  --secondary: #9c8fd6;
-  --success: #6dc29b;
-  --accent: #de7b78;
-  --warning: #d6a866;
+  --primary: #3b82f6;
+  --primary-rgb: 59, 130, 246;
+  --primary-glow: rgba(59, 130, 246, 0.4);
+  --on-primary: #ffffff;
+  --secondary: #6366f1;
+  --success: #34d399;
+  --accent: #fb7185;
+  --warning: #f59e0b;
 
-  --gain-soft: rgba(109, 194, 155, 0.14);
-  --loss-soft: rgba(222, 123, 120, 0.14);
+  --gain-soft: rgba(16, 185, 129, 0.14);
+  --loss-soft: rgba(244, 63, 94, 0.14);
 
-  --glass-bg: rgba(30, 29, 25, 0.9);
-  --glass-border: rgba(235, 228, 214, 0.095);
+  --glass-bg: rgba(18, 18, 23, 0.8);
+  --glass-border: rgba(255, 255, 255, 0.08);
   --glass-blur: blur(20px);
-  --border-subtle: rgba(235, 228, 214, 0.09);
-  --pill-bg: rgba(235, 228, 214, 0.075);
-  --pill-active-bg: rgba(235, 228, 214, 0.115);
-  --hover-bg: rgba(235, 228, 214, 0.06);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --pill-bg: rgba(255, 255, 255, 0.065);
+  --pill-active-bg: rgba(255, 255, 255, 0.1);
+  --hover-bg: rgba(255, 255, 255, 0.06);
   --shadow-card: none;
-  --shadow-popover: 0 18px 42px rgba(0, 0, 0, 0.52);
+  --shadow-popover: 0 18px 42px rgba(0, 0, 0, 0.55);
 
-  --market-tw: #78a2d4;
-  --market-tw-soft: rgba(120, 162, 212, 0.14);
-  --market-tw-border: rgba(120, 162, 212, 0.34);
-  --market-us: #6dc29b;
-  --market-us-soft: rgba(109, 194, 155, 0.14);
-  --market-us-border: rgba(109, 194, 155, 0.34);
-  --market-crypto: #d6a866;
-  --market-crypto-soft: rgba(214, 168, 102, 0.14);
-  --market-crypto-border: rgba(214, 168, 102, 0.34);
+  --market-tw: #3b82f6;
+  --market-tw-soft: rgba(59, 130, 246, 0.14);
+  --market-tw-border: rgba(59, 130, 246, 0.34);
+  --market-us: #10b981;
+  --market-us-soft: rgba(16, 185, 129, 0.14);
+  --market-us-border: rgba(16, 185, 129, 0.34);
+  --market-crypto: #f59e0b;
+  --market-crypto-soft: rgba(245, 158, 11, 0.14);
+  --market-crypto-border: rgba(245, 158, 11, 0.34);
 
   /* PerformanceView & legacy semantic aliases */
   --text-primary: var(--text-main);
@@ -78,6 +79,7 @@
   --background: #f3efe6;
   --surface: #faf7f0;
   --surface-hover: #f1ece1;
+  --card-row-bg: #faf7f0;
   --hero-bg: #faf7f0;
   --popover-bg: rgba(250, 247, 240, 0.98);
   --modal-bg: #faf7f0;

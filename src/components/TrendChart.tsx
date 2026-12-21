@@ -120,13 +120,13 @@ export const TrendChart: FC<TrendChartProps> = ({
         const chart = createChart(container, {
             layout: {
                 background: { type: ColorType.Solid, color: 'transparent' },
-                textColor: darkMode ? '#b5afa4' : '#5d574f',
+                textColor: darkMode ? 'rgba(255, 255, 255, 0.72)' : '#5d574f',
                 fontSize: 11,
             },
             localization: { locale },
             grid: {
-                vertLines: { color: darkMode ? 'rgba(235, 228, 214, 0.045)' : 'rgba(42, 36, 28, 0.05)' },
-                horzLines: { color: darkMode ? 'rgba(235, 228, 214, 0.08)' : 'rgba(42, 36, 28, 0.09)' },
+                vertLines: { color: darkMode ? 'rgba(255, 255, 255, 0.04)' : 'rgba(42, 36, 28, 0.05)' },
+                horzLines: { color: darkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(42, 36, 28, 0.09)' },
             },
             width: Math.max(container.clientWidth, 1),
             height: Math.max(container.clientHeight, 220),
@@ -146,16 +146,16 @@ export const TrendChart: FC<TrendChartProps> = ({
             handleScale: false,
             crosshair: {
                 mode: CrosshairMode.Magnet,
-                vertLine: { labelBackgroundColor: '#3b6ea5' },
-                horzLine: { labelBackgroundColor: '#3b6ea5' },
+                vertLine: { labelBackgroundColor: darkMode ? '#3b82f6' : '#3b6ea5' },
+                horzLine: { labelBackgroundColor: darkMode ? '#3b82f6' : '#3b6ea5' },
             },
         });
         chartRef.current = chart;
 
         const series = chart.addSeries(AreaSeries, {
-            lineColor: darkMode ? '#7aa2d4' : '#3b6ea5',
-            topColor: darkMode ? 'rgba(122, 162, 212, 0.24)' : 'rgba(59, 110, 165, 0.20)',
-            bottomColor: darkMode ? 'rgba(122, 162, 212, 0.02)' : 'rgba(59, 110, 165, 0.02)',
+            lineColor: darkMode ? '#3b82f6' : '#3b6ea5',
+            topColor: darkMode ? 'rgba(59, 130, 246, 0.28)' : 'rgba(59, 110, 165, 0.20)',
+            bottomColor: darkMode ? 'rgba(59, 130, 246, 0.02)' : 'rgba(59, 110, 165, 0.02)',
             lineWidth: 2,
             pointMarkersVisible: sortedData.length === 1,
             pointMarkersRadius: 4,

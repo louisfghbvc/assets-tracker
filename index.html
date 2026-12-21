@@ -9,7 +9,7 @@
     content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#151412">
+  <meta name="theme-color" content="#0c0c0e">
   <script>
     (function () {
       try {
@@ -18,7 +18,7 @@
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.colorScheme = theme;
         var tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute('content', theme === 'light' ? '#f3efe6' : '#151412');
+        if (tc) tc.setAttribute('content', theme === 'light' ? '#f3efe6' : '#0c0c0e');
         var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
         if (sb) sb.setAttribute('content', theme === 'light' ? 'default' : 'black-translucent');
       } catch (e) {}

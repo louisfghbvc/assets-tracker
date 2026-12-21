@@ -1010,7 +1010,7 @@ describe('App', () => {
         if (!themeColorMeta) {
             themeColorMeta = document.createElement('meta');
             themeColorMeta.setAttribute('name', 'theme-color');
-            themeColorMeta.setAttribute('content', '#151412');
+            themeColorMeta.setAttribute('content', '#0c0c0e');
             document.head.appendChild(themeColorMeta);
             createdMeta = true;
         }
@@ -1022,7 +1022,7 @@ describe('App', () => {
             });
 
             expect(document.documentElement.dataset.theme).toBe('dark');
-            expect(themeColorMeta.getAttribute('content')).toBe('#151412');
+            expect(themeColorMeta.getAttribute('content')).toBe('#0c0c0e');
 
             fireEvent.click(screen.getByTestId('header-more-btn'));
             const toggleToLight = screen.getByTestId('theme-toggle-btn');
@@ -1036,12 +1036,12 @@ describe('App', () => {
 
             fireEvent.click(screen.getByTestId('header-more-btn'));
             const toggleToDark = screen.getByTestId('theme-toggle-btn');
-            expect(toggleToDark).toHaveTextContent('切換至暖炭黑');
+            expect(toggleToDark).toHaveTextContent('切換至經典深黑');
 
             fireEvent.click(toggleToDark);
             expect(document.documentElement.dataset.theme).toBe('dark');
             expect(localStorage.getItem('app_theme')).toBe('dark');
-            expect(themeColorMeta.getAttribute('content')).toBe('#151412');
+            expect(themeColorMeta.getAttribute('content')).toBe('#0c0c0e');
         } finally {
             localStorage.removeItem('app_theme');
             document.documentElement.dataset.theme = 'dark';

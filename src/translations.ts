@@ -354,10 +354,10 @@ export const translations = {
         marketChipUS: "US",
         marketChipCrypto: "Crypto",
         themeLabel: "Appearance",
-        themeWarmDark: "Warm Charcoal",
+        themeWarmDark: "Classic Dark",
         themeWarmPaper: "Warm Paper",
         themeSwitchToLight: "Warm Paper (Light)",
-        themeSwitchToDark: "Warm Charcoal (Dark)",
+        themeSwitchToDark: "Classic Dark",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -712,9 +712,9 @@ export const translations = {
         marketChipUS: "美股",
         marketChipCrypto: "加密貨幣",
         themeLabel: "外觀主題",
-        themeWarmDark: "暖炭黑",
+        themeWarmDark: "經典深黑",
         themeWarmPaper: "暖紙淺色",
         themeSwitchToLight: "切換至暖紙淺色",
-        themeSwitchToDark: "切換至暖炭黑",
+        themeSwitchToDark: "切換至經典深黑",
     }
 };
