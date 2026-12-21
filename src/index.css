@@ -1,40 +1,129 @@
-:root {
+:root,
+:root[data-theme="dark"] {
   font-family: 'Outfit', 'Inter', system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
 
   color-scheme: dark;
-  color: #ffffff;
-  background-color: #0c0b0a;
-
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  /* Professional Sapphire & Indigo Palette */
-  --primary: #3b82f6;
-  /* blue 500 */
-  --primary-glow: rgba(59, 130, 246, 0.4);
-  --secondary: #6366f1;
-  /* indigo 500 */
-  --accent: #f43f5e;
-  --background: #08070b;
-  /* Even deeper navy/black */
-  --surface: #121217;
-  /* Deep obsidian */
-  --surface-hover: #1e1e26;
-  --text-main: #ffffff;
-  --text-muted: #94a3b8;
-  /* slate 400 */
-  --success: #10b981;
-  /* emerald 500 */
-  --warning: #f59e0b;
+  /* Eye-Comfort Dark Default: Warm Charcoal (暖炭黑) */
+  --background: #151412;
+  --surface: #1e1d19;
+  --surface-hover: #25241f;
+  --hero-bg: #1b1a16;
+  --popover-bg: rgba(28, 27, 23, 0.98);
+  --modal-bg: #1b1a16;
+  --modal-overlay: rgba(12, 11, 10, 0.84);
+  --input-bg: #131210;
+  --tab-bar-bg: rgba(27, 26, 22, 0.92);
+  --terminal-bg: #131210;
+  --terminal-stage-bg: #171613;
 
-  /* Sapphire Glassmorphism */
-  --glass-bg: rgba(18, 18, 23, 0.8);
-  --glass-border: rgba(255, 255, 255, 0.08);
+  --text-main: #ece7de;
+  --text-sub: #b5afa4;
+  --text-muted: #9e988d;
+
+  --primary: #7aa2d4;
+  --primary-rgb: 122, 162, 212;
+  --primary-glow: rgba(122, 162, 212, 0.28);
+  --on-primary: #151412;
+  --secondary: #9c8fd6;
+  --success: #6dc29b;
+  --accent: #de7b78;
+  --warning: #d6a866;
+
+  --gain-soft: rgba(109, 194, 155, 0.14);
+  --loss-soft: rgba(222, 123, 120, 0.14);
+
+  --glass-bg: rgba(30, 29, 25, 0.9);
+  --glass-border: rgba(235, 228, 214, 0.095);
   --glass-blur: blur(20px);
+  --border-subtle: rgba(235, 228, 214, 0.09);
+  --pill-bg: rgba(235, 228, 214, 0.075);
+  --pill-active-bg: rgba(235, 228, 214, 0.115);
+  --hover-bg: rgba(235, 228, 214, 0.06);
+  --shadow-card: none;
+  --shadow-popover: 0 18px 42px rgba(0, 0, 0, 0.52);
+
+  --market-tw: #78a2d4;
+  --market-tw-soft: rgba(120, 162, 212, 0.14);
+  --market-tw-border: rgba(120, 162, 212, 0.34);
+  --market-us: #6dc29b;
+  --market-us-soft: rgba(109, 194, 155, 0.14);
+  --market-us-border: rgba(109, 194, 155, 0.34);
+  --market-crypto: #d6a866;
+  --market-crypto-soft: rgba(214, 168, 102, 0.14);
+  --market-crypto-border: rgba(214, 168, 102, 0.34);
+
+  /* PerformanceView & legacy semantic aliases */
+  --text-primary: var(--text-main);
+  --text-secondary: var(--text-sub);
+  --card-bg: var(--surface);
+  --border: var(--glass-border);
+  --positive: var(--success);
+  --negative: var(--accent);
+
+  color: var(--text-main);
+  background-color: var(--background);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Eye-Comfort Light Mode: Warm Paper (暖紙淺色) */
+  --background: #f3efe6;
+  --surface: #faf7f0;
+  --surface-hover: #f1ece1;
+  --hero-bg: #faf7f0;
+  --popover-bg: rgba(250, 247, 240, 0.98);
+  --modal-bg: #faf7f0;
+  --modal-overlay: rgba(38, 35, 31, 0.45);
+  --input-bg: #ffffff;
+  --tab-bar-bg: rgba(250, 247, 240, 0.94);
+  --terminal-bg: #f3efe6;
+  --terminal-stage-bg: #faf7f0;
+
+  --text-main: #26231f;
+  --text-sub: #5d574f;
+  --text-muted: #6f685e;
+
+  --primary: #3b6ea5;
+  --primary-rgb: 59, 110, 165;
+  --primary-glow: rgba(59, 110, 165, 0.22);
+  --on-primary: #ffffff;
+  --secondary: #6858a8;
+  --success: #1d7f57;
+  --accent: #c44747;
+  --warning: #b3741b;
+
+  --gain-soft: rgba(29, 127, 87, 0.12);
+  --loss-soft: rgba(196, 71, 71, 0.12);
+
+  --glass-bg: rgba(250, 247, 240, 0.94);
+  --glass-border: rgba(42, 36, 28, 0.11);
+  --border-subtle: rgba(42, 36, 28, 0.09);
+  --pill-bg: rgba(42, 36, 28, 0.065);
+  --pill-active-bg: rgba(42, 36, 28, 0.11);
+  --hover-bg: rgba(42, 36, 28, 0.055);
+  --shadow-card: 0 1px 3px rgba(42, 36, 28, 0.045);
+  --shadow-popover: 0 14px 36px rgba(42, 36, 28, 0.14);
+
+  --market-tw: #4774ae;
+  --market-tw-soft: rgba(71, 116, 174, 0.13);
+  --market-tw-border: rgba(71, 116, 174, 0.34);
+  --market-us: #278860;
+  --market-us-soft: rgba(39, 136, 96, 0.13);
+  --market-us-border: rgba(39, 136, 96, 0.34);
+  --market-crypto: #be8122;
+  --market-crypto-soft: rgba(190, 129, 34, 0.14);
+  --market-crypto-border: rgba(190, 129, 34, 0.34);
+
+  color: var(--text-main);
+  background-color: var(--background);
 }
 
 html,
@@ -56,7 +145,8 @@ body {
 body {
   display: flex;
   flex-direction: column;
-  background: #0c0c0e;
+  background: var(--background);
+  color: var(--text-main);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -79,16 +169,17 @@ a {
 }
 
 a:hover {
-  color: #818cf8;
+  color: var(--secondary);
 }
 
 h1 {
   font-size: 2.5rem;
   line-height: 1.1;
   font-weight: 700;
-  background: linear-gradient(to right, #fff, #94a3b8);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: var(--text-main);
+  background: none;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: currentColor;
   margin-bottom: 2rem;
 }
 
@@ -100,7 +191,7 @@ button {
   font-weight: 600;
   font-family: inherit;
   background-color: var(--primary);
-  color: white;
+  color: var(--on-primary);
   cursor: pointer;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   box-shadow: 0 4px 15px var(--primary-glow);
@@ -109,7 +200,7 @@ button {
 button:hover {
   transform: translateY(-2px);
   box-shadow: 0 8px 25px var(--primary-glow);
-  background-color: #4f46e5;
+  filter: brightness(1.06);
 }
 
 button:active {
@@ -122,11 +213,11 @@ button:focus-visible {
 }
 
 input {
-  background: var(--surface);
+  background: var(--input-bg);
   border: 1px solid var(--glass-border);
   padding: 12px 16px;
   border-radius: 12px;
-  color: white;
+  color: var(--text-main);
   font-size: 1rem;
   transition: all 0.2s;
 }
@@ -145,11 +236,12 @@ input:focus {
   border: 1px solid var(--glass-border);
   border-radius: 24px;
   padding: 24px;
+  box-shadow: var(--shadow-card);
   transition: transform 0.3s ease, border-color 0.3s ease;
 }
 
 .card:hover {
-  border-color: rgba(255, 255, 255, 0.15);
+  border-color: rgba(var(--primary-rgb), 0.25);
 }
 
 /* Utility Animations */

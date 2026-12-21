@@ -70,10 +70,10 @@ function SetupSection({ undatedAssets, t, pendingDates, setPendingDates, saving,
                 style={{
                     marginTop: 16,
                     padding: '8px 20px',
-                    background: 'var(--accent)',
+                    background: 'var(--primary)',
                     border: 'none',
                     borderRadius: 8,
-                    color: '#fff',
+                    color: 'var(--on-primary)',
                     fontWeight: 600,
                     cursor: 'pointer',
                     opacity: saving || Object.keys(pendingDates).length === 0 ? 0.5 : 1,
@@ -245,7 +245,7 @@ export function PerformanceView({ assets, exchangeRate, language, hideValues }: 
                             fontSize: '0.75rem',
                             color: 'var(--text-secondary)',
                             padding: '4px 8px',
-                            background: 'rgba(255,200,0,0.1)',
+                            background: 'rgba(214, 168, 102, 0.16)',
                             borderRadius: 6,
                         }}>
                             ⚠️ {t('partialDataWarning')} ({portfolioResult.excludedCount})
@@ -277,7 +277,7 @@ export function PerformanceView({ assets, exchangeRate, language, hideValues }: 
                         </thead>
                         <tbody>
                             {assetReturns.map(({ symbol, market, name, annReturn, holdingDays: days, pnlTWD, shortHolding, hasCostData }) => (
-                                <tr key={`${symbol}::${market}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                                <tr key={`${symbol}::${market}`} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                                     <td style={{ padding: '8px 8px', fontWeight: 600 }}>
                                         {symbol}
                                         {name && name !== symbol && (
@@ -338,7 +338,7 @@ export function PerformanceView({ assets, exchangeRate, language, hideValues }: 
                     {benchmarks.map(b => (
                         <div key={b.symbol} style={{
                             display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                            padding: '10px 0', borderTop: '1px solid rgba(255,255,255,0.06)',
+                            padding: '10px 0', borderTop: '1px solid var(--border-subtle)',
                         }}>
                             <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{benchmarkLabels[b.symbol]?.[language] ?? b.symbol}</span>
                             {b.loading ? (
@@ -364,8 +364,8 @@ export function PerformanceView({ assets, exchangeRate, language, hideValues }: 
                                             padding: '2px 6px',
                                             borderRadius: 4,
                                             background: portfolioResult.value >= b.annReturn
-                                                ? 'rgba(34,197,94,0.15)'
-                                                : 'rgba(239,68,68,0.15)',
+                                                ? 'var(--gain-soft)'
+                                                : 'var(--loss-soft)',
                                             color: portfolioResult.value >= b.annReturn ? 'var(--positive)' : 'var(--negative)',
                                         }}>
                                             {portfolioResult.value >= b.annReturn ? `✅ ${t('beatingIndex')}` : `❌ ${t('laggingIndex')}`}

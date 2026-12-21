@@ -73,6 +73,7 @@ describe('App', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         localStorage.clear();
+        document.documentElement.dataset.theme = 'dark';
         vi.spyOn(db.assets, 'count').mockResolvedValue(0);
     });
 
@@ -996,5 +997,55 @@ describe('App', () => {
 
         fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('header-more-menu')).toBeNull();
+    });
+
+    it('toggles between warm charcoal dark and warm paper light themes, persists to localStorage, and syncs theme-color meta', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'Theme Tester', email: 'theme@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        vi.mocked(useLiveQuery).mockReturnValue([]);
+
+        let createdMeta = false;
+        let themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        if (!themeColorMeta) {
+            themeColorMeta = document.createElement('meta');
+            themeColorMeta.setAttribute('name', 'theme-color');
+            themeColorMeta.setAttribute('content', '#151412');
+            document.head.appendChild(themeColorMeta);
+            createdMeta = true;
+        }
+
+        try {
+            render(<App />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+
+            expect(document.documentElement.dataset.theme).toBe('dark');
+            expect(themeColorMeta.getAttribute('content')).toBe('#151412');
+
+            fireEvent.click(screen.getByTestId('header-more-btn'));
+            const toggleToLight = screen.getByTestId('theme-toggle-btn');
+            expect(toggleToLight).toHaveTextContent('切換至暖紙淺色');
+
+            fireEvent.click(toggleToLight);
+            expect(document.documentElement.dataset.theme).toBe('light');
+            expect(localStorage.getItem('app_theme')).toBe('light');
+            expect(themeColorMeta.getAttribute('content')).toBe('#f3efe6');
+            expect(screen.queryByTestId('header-more-menu')).toBeNull();
+
+            fireEvent.click(screen.getByTestId('header-more-btn'));
+            const toggleToDark = screen.getByTestId('theme-toggle-btn');
+            expect(toggleToDark).toHaveTextContent('切換至暖炭黑');
+
+            fireEvent.click(toggleToDark);
+            expect(document.documentElement.dataset.theme).toBe('dark');
+            expect(localStorage.getItem('app_theme')).toBe('dark');
+            expect(themeColorMeta.getAttribute('content')).toBe('#151412');
+        } finally {
+            localStorage.removeItem('app_theme');
+            document.documentElement.dataset.theme = 'dark';
+            if (createdMeta) themeColorMeta.remove();
+        }
     });
 });

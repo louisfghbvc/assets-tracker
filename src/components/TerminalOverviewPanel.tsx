@@ -507,7 +507,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                     x2={chartGeometry.chartWidth - 4}
                                     y1={chartGeometry.zeroY}
                                     y2={chartGeometry.zeroY}
-                                    stroke="rgba(148, 163, 184, 0.25)"
+                                    stroke="var(--border-subtle)"
                                     strokeDasharray="3 3"
                                 />
                                 {chartGeometry.bars.map((bar) => {
@@ -524,7 +524,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                                 width={bar.slotW}
                                                 height={128}
                                                 rx={6}
-                                                fill={selected ? 'rgba(59, 130, 246, 0.12)' : 'transparent'}
+                                                fill={selected ? 'rgba(var(--primary-rgb), 0.12)' : 'transparent'}
                                             />
                                             <rect
                                                 x={bar.revBar.x}
@@ -532,7 +532,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                                 width={bar.revBar.width}
                                                 height={bar.revBar.height}
                                                 rx={3}
-                                                fill="#38bdf8"
+                                                fill="var(--market-tw)"
                                                 opacity={selected ? 1 : 0.72}
                                             />
                                             <rect
@@ -541,7 +541,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                                 width={bar.netBar.width}
                                                 height={bar.netBar.height}
                                                 rx={3}
-                                                fill={bar.netBar.negative ? '#fb7185' : '#34d399'}
+                                                fill={bar.netBar.negative ? 'var(--accent)' : 'var(--success)'}
                                                 opacity={selected ? 1 : 0.72}
                                             />
                                             <text
@@ -550,7 +550,7 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                                 textAnchor="middle"
                                                 fontSize="10"
                                                 fontWeight={selected ? '700' : '500'}
-                                                fill={selected ? '#e2e8f0' : '#94a3b8'}
+                                                fill={selected ? 'var(--text-main)' : 'var(--text-muted)'}
                                             >
                                                 {bar.pt.label}
                                             </text>

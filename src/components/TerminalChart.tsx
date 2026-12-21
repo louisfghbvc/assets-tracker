@@ -54,6 +54,7 @@ export interface TerminalChartProps {
     indicators: TerminalIndicatorSettings;
     isHolding: boolean;
     liveTickPrice?: number | null;
+    appTheme?: 'dark' | 'light';
     onToggleOverlay: (key: keyof TerminalOverlayFlags) => void;
     onToggleCostLine: () => void;
 }
@@ -76,6 +77,33 @@ const LIQ_COLOR = '#c084fc';
 const SR_VP_COLOR = '#2dd4bf';
 const SMV_COLOR = '#00e5a0';
 const SUB_COLORS = ['#a78bfa', '#f59e0b', '#60a5fa'] as const;
+
+function getChartChromeColors(isLight: boolean) {
+    if (isLight) {
+        return {
+            textColor: '#5d574f',
+            separatorColor: 'rgba(42, 36, 28, 0.14)',
+            separatorHoverColor: 'rgba(42, 36, 28, 0.28)',
+            vertLines: 'rgba(42, 36, 28, 0.05)',
+            horzLines: 'rgba(42, 36, 28, 0.09)',
+            labelBg: '#3b6ea5',
+            pillBg: 'rgba(250, 247, 240, 0.95)',
+            pillBorder: 'rgba(42, 36, 28, 0.18)',
+            subText: '#5d574f',
+        };
+    }
+    return {
+        textColor: '#b5afa4',
+        separatorColor: 'rgba(235, 228, 214, 0.14)',
+        separatorHoverColor: 'rgba(235, 228, 214, 0.25)',
+        vertLines: 'rgba(235, 228, 214, 0.045)',
+        horzLines: 'rgba(235, 228, 214, 0.08)',
+        labelBg: '#3b6ea5',
+        pillBg: 'rgba(23, 22, 19, 0.92)',
+        pillBorder: 'rgba(235, 228, 214, 0.14)',
+        subText: '#9e988d',
+    };
+}
 
 function getCandlePalette(colorScheme: MarketColorScheme) {
     if (colorScheme === 'tw') {
@@ -220,11 +248,13 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     indicators,
     isHolding,
     liveTickPrice = null,
+    appTheme = 'dark',
     onToggleOverlay,
     onToggleCostLine,
 }) => {
     const t = translations[language];
     const locale = language === 'zh' ? 'zh-TW' : 'en-US';
+    const chrome = getChartChromeColors(appTheme === 'light');
     const isIntraday = isIntradayTimeframe(timeframe);
     const isTwStock = useMemo(() => inferTerminalMarket(symbol) === 'TW', [symbol]);
     const volumeDivisor = isTwStock ? 1000 : 1;
@@ -387,21 +417,22 @@ export const TerminalChart: FC<TerminalChartProps> = ({
 
         const initHeight = container.clientHeight > 100 ? container.clientHeight : getFallbackChartHeight();
 
+        const initChrome = getChartChromeColors(appTheme === 'light');
         const chart = createChart(container, {
             layout: {
                 background: { type: ColorType.Solid, color: 'transparent' },
-                textColor: 'rgba(255, 255, 255, 0.72)',
+                textColor: initChrome.textColor,
                 fontSize: 11,
                 panes: {
                     enableResize: false,
-                    separatorColor: 'rgba(255, 255, 255, 0.14)',
-                    separatorHoverColor: 'rgba(255, 255, 255, 0.25)',
+                    separatorColor: initChrome.separatorColor,
+                    separatorHoverColor: initChrome.separatorHoverColor,
                 },
             },
             localization: { locale },
             grid: {
-                vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
-                horzLines: { color: 'rgba(255, 255, 255, 0.08)' },
+                vertLines: { color: initChrome.vertLines },
+                horzLines: { color: initChrome.horzLines },
             },
             width: Math.max(container.clientWidth, 1),
             height: initHeight,
@@ -421,8 +452,8 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             handleScale: true,
             crosshair: {
                 mode: CrosshairMode.Normal,
-                vertLine: { labelBackgroundColor: '#3b82f6' },
-                horzLine: { labelBackgroundColor: '#3b82f6' },
+                vertLine: { labelBackgroundColor: initChrome.labelBg },
+                horzLine: { labelBackgroundColor: initChrome.labelBg },
             },
         });
         chartRef.current = chart;
@@ -547,6 +578,30 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         if (!series) return;
         series.applyOptions(getCandlePalette(colorScheme));
     }, [colorScheme, locale, isIntraday]);
+
+    // Apply dual eye-comfort theme chrome without resetting zoom/scroll
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        const c = getChartChromeColors(appTheme === 'light');
+        chart.applyOptions({
+            layout: {
+                textColor: c.textColor,
+                panes: {
+                    separatorColor: c.separatorColor,
+                    separatorHoverColor: c.separatorHoverColor,
+                },
+            },
+            grid: {
+                vertLines: { color: c.vertLines },
+                horzLines: { color: c.horzLines },
+            },
+            crosshair: {
+                vertLine: { labelBackgroundColor: c.labelBg },
+                horzLine: { labelBackgroundColor: c.labelBg },
+            },
+        });
+    }, [appTheme, locale, isIntraday]);
 
     // Apply right price scale mode
     useEffect(() => {
@@ -1379,7 +1434,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                                             width={pocBw}
                                             height={14}
                                             rx={2}
-                                            fill="rgba(13, 16, 22, 0.92)"
+                                            fill={chrome.pillBg}
                                             stroke="#f59e0b"
                                             strokeWidth={0.8}
                                         />
@@ -1432,7 +1487,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                                         width={pillW}
                                         height={12}
                                         rx={2}
-                                        fill="rgba(13, 16, 22, 0.9)"
+                                        fill={chrome.pillBg}
                                         stroke={col}
                                         strokeWidth={0.75}
                                     />
@@ -1520,14 +1575,14 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                                     width={boxW}
                                     height={32}
                                     rx={4}
-                                    fill="rgba(13, 16, 22, 0.88)"
-                                    stroke="rgba(255, 255, 255, 0.14)"
+                                    fill={chrome.pillBg}
+                                    stroke={chrome.pillBorder}
                                     strokeWidth={0.8}
                                 />
                                 <text x={12} y={18} fill={SMV_COLOR} fontSize={8.5} fontWeight={700}>
                                     {line1}
                                 </text>
-                                <text x={12} y={31} fill="#94a3b8" fontSize={8.5} fontWeight={600}>
+                                <text x={12} y={31} fill={chrome.subText} fontSize={8.5} fontWeight={600}>
                                     {line2}
                                 </text>
                             </g>,

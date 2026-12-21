@@ -77,6 +77,7 @@ export interface TerminalViewProps {
     initialSymbol?: string | null;
     language: Language;
     hideValues: boolean;
+    appTheme?: 'dark' | 'light';
     onInitialSymbolConsumed?: () => void;
     onClose?: () => void;
     onTogglePrivacy?: () => void;
@@ -112,6 +113,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
     initialSymbol = null,
     language,
     hideValues,
+    appTheme = 'dark',
     onInitialSymbolConsumed,
     onClose,
     onTogglePrivacy,
@@ -1184,6 +1186,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                                 indicators={indicators}
                                 isHolding={matchedHolding !== null}
                                 liveTickPrice={liveTickPrice}
+                                appTheme={appTheme}
                                 onToggleOverlay={toggleOverlay}
                                 onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
                             />

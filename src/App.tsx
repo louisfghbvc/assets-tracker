@@ -72,6 +72,8 @@ const ASSETS_LIVE_FLUSH_MS = 500;
 const ASSETS_SORT_MODE_KEY = 'assets_sort_mode';
 type AssetSortMode = 'weight' | 'profitPct' | 'profitValue';
 const VALID_ASSET_SORT_MODES: readonly AssetSortMode[] = ['weight', 'profitPct', 'profitValue'];
+export type AppTheme = 'dark' | 'light';
+const APP_THEME_KEY = 'app_theme';
 
 function formatWeightPct(pct: number): string {
   if (!Number.isFinite(pct) || pct <= 0) return '0.0%';
@@ -120,6 +122,16 @@ function App() {
   });
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [appTheme, setAppTheme] = useState<AppTheme>(() => {
+    try {
+      return localStorage.getItem(APP_THEME_KEY) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const toggleAppTheme = useCallback(() => {
+    setAppTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
   const [userProfile, setUserProfile] = useState<{ name: string, email: string, picture: string } | null>(null);
   const [hideValues, setHideValues] = useState<boolean>(() => {
     return localStorage.getItem("hideValues") === "true";
@@ -148,6 +160,23 @@ function App() {
       localStorage.setItem(ASSETS_SORT_MODE_KEY, assetSortMode);
     } catch { /* private browsing */ }
   }, [assetSortMode]);
+
+  // Sync eye-comfort theme attribute, PWA chrome, and localStorage
+  useEffect(() => {
+    document.documentElement.dataset.theme = appTheme;
+    document.documentElement.style.colorScheme = appTheme;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', appTheme === 'light' ? '#f3efe6' : '#151412');
+    }
+    const statusBarMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (statusBarMeta) {
+      statusBarMeta.setAttribute('content', appTheme === 'light' ? 'default' : 'black-translucent');
+    }
+    try {
+      localStorage.setItem(APP_THEME_KEY, appTheme);
+    } catch { /* private browsing */ }
+  }, [appTheme]);
 
   // Close header overflow menu on outside click or Escape
   useEffect(() => {
@@ -1367,7 +1396,7 @@ function App() {
         <div className="login-card animate-fade-in">
           <div className="login-header">
             <div className="login-icon">
-              <Wallet size={48} color="#3b82f6" />
+              <Wallet size={48} color="var(--primary)" />
             </div>
             <h1>{t('loginTitle')}</h1>
             <p>{t('loginSubtitle')}</p>
@@ -1492,6 +1521,19 @@ function App() {
                         <strong>{exchangeRate.toFixed(2)}</strong>
                       </div>
                     )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-more-item"
+                      data-testid="theme-toggle-btn"
+                      onClick={() => {
+                        toggleAppTheme();
+                        setIsHeaderMenuOpen(false);
+                      }}
+                    >
+                      {appTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                      <span>{appTheme === 'dark' ? t('themeSwitchToLight') : t('themeSwitchToDark')}</span>
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -1679,12 +1721,12 @@ function App() {
       {!guideBannerDismissed && (mergedAssets?.length ?? 0) === 0 && hasInitialRefreshed && (
         <div data-testid="guide-banner" style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.25)',
+          background: 'rgba(var(--primary-rgb), 0.1)', border: '1px solid rgba(var(--primary-rgb), 0.25)',
           borderRadius: '12px', padding: '0.75rem 1rem', margin: '0.75rem 0',
-          fontSize: '0.875rem', color: 'var(--text-secondary)',
+          fontSize: '0.875rem', color: 'var(--text-main)',
         }}>
           <span>👋 {t('guideBannerWelcome')}&nbsp;
-            <button onClick={openGuide} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0, fontSize: 'inherit', textDecoration: 'underline' }}>
+            <button onClick={openGuide} style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', padding: 0, fontSize: 'inherit', textDecoration: 'underline', boxShadow: 'none' }}>
               {t('guideBannerLink')}
             </button>
           </span>
@@ -1693,7 +1735,7 @@ function App() {
               setGuideBannerDismissed(true);
               try { localStorage.setItem(GUIDE_BANNER_KEY, 'true'); } catch { /* private browsing */ }
             }}
-            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.1rem', lineHeight: 1, padding: '0 0 0 0.5rem' }}
+            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.1rem', lineHeight: 1, padding: '0 0 0 0.5rem', boxShadow: 'none' }}
             aria-label="dismiss"
           >✕</button>
         </div>
@@ -1978,7 +2020,7 @@ function App() {
                                   {deletingRecordId === item.id ? (
                                     <span className="confirm-text-small">{t('confirm')}</span>
                                   ) : (
-                                    <span style={{ fontSize: '18px', color: '#fff', fontWeight: 'bold' }}>✕</span>
+                                    <span style={{ fontSize: '18px', color: 'currentColor', fontWeight: 'bold' }}>✕</span>
                                   )}
                                 </button>
                               </div>
@@ -2016,7 +2058,7 @@ function App() {
                   <div className="empty-state" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                     <p>{t('noAssets')}</p>
                     <p style={{ marginTop: '8px', fontSize: '0.8rem' }}>
-                      <button onClick={openGuide} data-testid="guide-hint" style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: 'inherit', padding: 0, textDecoration: 'underline' }}>
+                      <button onClick={openGuide} data-testid="guide-hint" style={{ background: 'none', border: 'none', color: 'var(--primary)', cursor: 'pointer', fontSize: 'inherit', padding: 0, textDecoration: 'underline', boxShadow: 'none' }}>
                         {t('guideHint')}
                       </button>
                     </p>
@@ -2075,11 +2117,32 @@ function App() {
         activeTab === 'settings' && (
           <section className="settings-view animate-fade-in">
             <div className="card settings-container" style={{ marginBottom: '1rem' }}>
-              <button onClick={openGuide} data-testid="settings-guide-link" style={{
-                display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
-                background: 'none', border: '1px solid var(--glass-border)', borderRadius: '10px',
-                padding: '0.75rem 1rem', color: 'var(--accent)', cursor: 'pointer', fontSize: '0.9rem',
-              }}>
+              <div className="settings-theme-row" data-testid="settings-theme-toggle">
+                <span className="settings-theme-label">{t('themeLabel')}</span>
+                <div className="settings-theme-pills" role="group" aria-label={t('themeLabel')}>
+                  <button
+                    type="button"
+                    className={`settings-theme-pill${appTheme === 'dark' ? ' active' : ''}`}
+                    aria-pressed={appTheme === 'dark'}
+                    data-testid="settings-theme-dark"
+                    onClick={() => setAppTheme('dark')}
+                  >
+                    <Moon size={14} />
+                    <span>{t('themeWarmDark')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-theme-pill${appTheme === 'light' ? ' active' : ''}`}
+                    aria-pressed={appTheme === 'light'}
+                    data-testid="settings-theme-light"
+                    onClick={() => setAppTheme('light')}
+                  >
+                    <Sun size={14} />
+                    <span>{t('themeWarmPaper')}</span>
+                  </button>
+                </div>
+              </div>
+              <button onClick={openGuide} data-testid="settings-guide-link" className="settings-guide-btn">
                 <HelpCircle size={18} />
                 {t('userGuide')}
               </button>
@@ -2208,7 +2271,7 @@ function App() {
                 <Suspense fallback={<div className="tab-lazy-loading" role="status" aria-label="Loading"><div className="spinner" /></div>}>
                   <TrendChart
                     data={filteredHistory}
-                    darkMode={true}
+                    darkMode={appTheme === 'dark'}
                     mode={trendMode}
                     language={language}
                     hideValues={hideValues}
@@ -2372,6 +2435,7 @@ function App() {
               initialSymbol={terminalSymbol}
               language={language}
               hideValues={hideValues}
+              appTheme={appTheme}
               onInitialSymbolConsumed={handleInitialSymbolConsumed}
               onClose={closeTerminalDetail}
               onTogglePrivacy={() => setHideValues((v) => !v)}
@@ -2470,9 +2534,9 @@ function App() {
             top: '12%',
             left: '50%',
             transform: 'translate(-50%, -50%)',
-            background: 'rgba(20, 20, 25, 0.9)',
-            border: '1px solid rgba(59, 130, 246, 0.5)',
-            boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4)',
+            background: 'var(--popover-bg)',
+            border: '1px solid rgba(var(--primary-rgb), 0.45)',
+            boxShadow: 'var(--shadow-popover)',
             zIndex: 999999,
             padding: '12px 24px',
             fontSize: '1rem',
@@ -2481,7 +2545,7 @@ function App() {
             width: 'max-content',
             maxWidth: '90vw',
             textAlign: 'center',
-            color: 'white',
+            color: 'var(--text-main)',
             backdropFilter: 'blur(12px)',
             animation: 'simpleFadeIn 0.3s ease'
           }}>
