@@ -192,7 +192,7 @@ export const translations = {
         openInTerminal: "Open in Terminal",
         terminalHoldings: "My Holdings",
         terminalWatchlist: "Watchlist",
-        terminalSearchPlaceholder: "Code / Ticker (e.g. 2330, 6488, NVDA, BTC)",
+        terminalSearchPlaceholder: "Ticker or Name (e.g. 2330, TSMC, NVDA, BTC)",
         terminalSearchTitle: "Search Symbol & Watchlist",
         terminalQuickIndices: "Quick Indices & Crypto",
         terminalDirectOpen: "Open",
@@ -358,6 +358,8 @@ export const translations = {
         themeWarmPaper: "Warm Paper",
         themeSwitchToLight: "Warm Paper (Light)",
         themeSwitchToDark: "Classic Dark",
+        todayPnl: "Today",
+        sortByToday: "Today ↓",
     },
     zh: {
         loginTitle: "AssetTracker",
@@ -408,7 +410,7 @@ export const translations = {
         perUnit: "/ 單位",
         addNewAsset: "新增投資項目",
         market: "交易市場",
-        searchPlaceholder: "開始輸入以搜尋市場項目...",
+        searchPlaceholder: "輸入代碼或中英文名稱搜尋...",
         searchTW: "搜尋台股代號或名稱 (如: 2330 / 台積電)",
         searchUS: "搜尋美股代號 (如: AAPL / Apple)",
         searchCrypto: "搜尋加密貨幣 (如: BTC / Bitcoin)",
@@ -550,7 +552,7 @@ export const translations = {
         openInTerminal: "在終端看盤",
         terminalHoldings: "我的持股",
         terminalWatchlist: "自選股",
-        terminalSearchPlaceholder: "輸入代號或名稱（如 2330、6488、NVDA、BTC）",
+        terminalSearchPlaceholder: "代碼 / 中英文名稱 (例: 2330, 台積電, 輝達, NVDA, BTC)",
         terminalSearchTitle: "搜尋標的與管理自選股",
         terminalQuickIndices: "常用指數與加密貨幣",
         terminalDirectOpen: "開啟",
@@ -716,5 +718,7 @@ export const translations = {
         themeWarmPaper: "暖紙淺色",
         themeSwitchToLight: "切換至暖紙淺色",
         themeSwitchToDark: "切換至經典深黑",
+        todayPnl: "今日損益",
+        sortByToday: "今日 ↓",
     }
 };

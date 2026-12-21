@@ -1,5 +1,12 @@
 import Fuse from 'fuse.js';
 import { fetchJsonWithFallback } from './proxy';
+import {
+    enrichResultName,
+    formatBilingualName,
+    hasCjkCharacters,
+    searchLocalBilingualCatalog,
+    type BilingualStockEntry,
+} from '../data/bilingualStockCatalog';
 
 export interface SearchResult {
     symbol: string;
@@ -8,50 +15,135 @@ export interface SearchResult {
     type: 'stock' | 'crypto';
 }
 
+function catalogEntryToSearchResult(entry: BilingualStockEntry): SearchResult | null {
+    if (entry.market === 'Index' || entry.type === 'index') return null;
+    return {
+        symbol: entry.symbol,
+        name: formatBilingualName(entry),
+        market: entry.market,
+        type: entry.type,
+    };
+}
+
+function mergeRankedResults(
+    query: string,
+    localResults: SearchResult[],
+    remoteResults: SearchResult[],
+): SearchResult[] {
+    const mergedByKey = new Map<string, SearchResult>();
+    const orderedKeys: string[] = [];
+
+    const upsert = (item: SearchResult, source: 'local' | 'remote') => {
+        const key = item.symbol.trim().toUpperCase();
+        if (!key) return;
+        const enrichedName = enrichResultName(item.symbol, item.name);
+        const existing = mergedByKey.get(key);
+        if (!existing) {
+            mergedByKey.set(key, { ...item, name: enrichedName });
+            orderedKeys.push(key);
+            return;
+        }
+        // Prefer local bilingual name or official CJK remote name over English-only Yahoo name
+        if (source === 'remote' && hasCjkCharacters(item.name) && !hasCjkCharacters(existing.name)) {
+            mergedByKey.set(key, { ...existing, name: enrichedName });
+        } else if (source === 'local' && hasCjkCharacters(enrichedName) && !hasCjkCharacters(existing.name)) {
+            mergedByKey.set(key, { ...existing, name: enrichedName });
+        }
+    };
+
+    // Prefer remote official TWSE/TPEx hits first when deduplicating names, while keeping local ranking ahead
+    for (const item of localResults) upsert(item, 'local');
+    for (const item of remoteResults) upsert(item, 'remote');
+
+    const localKeySet = new Set(localResults.map((r) => r.symbol.trim().toUpperCase()));
+    const localOrdered = orderedKeys
+        .filter((k) => localKeySet.has(k))
+        .map((k) => mergedByKey.get(k)!);
+    const remoteOnly = orderedKeys
+        .filter((k) => !localKeySet.has(k))
+        .map((k) => mergedByKey.get(k)!);
+
+    if (remoteOnly.length === 0) {
+        return localOrdered.slice(0, 15);
+    }
+
+    const fuse = new Fuse(remoteOnly, {
+        keys: ['symbol', 'name'],
+        threshold: 0.4,
+        includeScore: true,
+    });
+    const fuzzyRemote = fuse.search(query);
+    const rankedRemote = fuzzyRemote.length > 0 ? fuzzyRemote.map((r) => r.item) : remoteOnly.slice(0, 10);
+
+    return [...localOrdered, ...rankedRemote].slice(0, 15);
+}
+
 export const searchService = {
     async search(query: string, market: 'TW' | 'US' | 'Crypto'): Promise<SearchResult[]> {
-        if (!query || query.length < 1) return [];
+        const trimmed = query.trim();
+        if (!trimmed) return [];
 
         try {
-            let results: SearchResult[] = [];
+            const localResults = searchLocalBilingualCatalog(trimmed, market, 12)
+                .map(catalogEntryToSearchResult)
+                .filter((x): x is SearchResult => x !== null);
+
+            let remoteResults: SearchResult[] = [];
 
             if (market === 'TW') {
                 // For TW, combine TWSE (official), TPEx (OTC), and Yahoo (Fuzzy backup)
                 const [twseResults, tpexResults, yahooResults] = await Promise.all([
-                    this.searchTW(query),
-                    this.searchTPEx(query),
-                    this.searchYahoo(query, 'TW')
+                    this.searchTW(trimmed),
+                    this.searchTPEx(trimmed),
+                    this.searchYahoo(trimmed, 'TW'),
                 ]);
-                results = [...twseResults, ...tpexResults, ...yahooResults];
+                remoteResults = [...twseResults, ...tpexResults, ...yahooResults];
             } else {
-                results = await this.searchYahoo(query, market);
+                const yahooQuery =
+                    hasCjkCharacters(trimmed) && localResults.length > 0
+                        ? localResults[0].symbol.replace(/-USD(T)?$/i, '')
+                        : trimmed;
+                remoteResults = await this.searchYahoo(yahooQuery, market);
             }
 
-            // Deduplicate by symbol
-            const seen = new Set();
-            const uniqueResults = results.filter(r => {
-                if (seen.has(r.symbol)) return false;
-                seen.add(r.symbol);
-                return true;
-            });
-
-            // Perform Fuzzy Ranking on the client side
-            const fuse = new Fuse(uniqueResults, {
-                keys: ['symbol', 'name'],
-                threshold: 0.4, // Adjust for fuzziness
-                includeScore: true
-            });
-
-            const fuzzyResults = fuse.search(query);
-
-            if (fuzzyResults.length > 0) {
-                return fuzzyResults.map(r => r.item);
-            }
-
-            // If fuzzy search yields nothing but we have unique results, return them as is
-            return uniqueResults.slice(0, 10);
+            return mergeRankedResults(trimmed, localResults, remoteResults);
         } catch (error) {
             console.error("Search failed:", error);
+            return [];
+        }
+    },
+
+    async searchAll(query: string): Promise<SearchResult[]> {
+        const trimmed = query.trim();
+        if (!trimmed) return [];
+
+        try {
+            const localResults = searchLocalBilingualCatalog(trimmed, 'ALL', 12)
+                .map(catalogEntryToSearchResult)
+                .filter((x): x is SearchResult => x !== null);
+
+            const isCjkOrDigit = hasCjkCharacters(trimmed) || /^\d/.test(trimmed);
+            const firstNonTwLocal = localResults.find((item) => item.market !== 'TW');
+            const yahooQuery =
+                hasCjkCharacters(trimmed) && firstNonTwLocal
+                    ? firstNonTwLocal.symbol.replace(/-USD(T)?$/i, '')
+                    : trimmed;
+
+            let remoteResults: SearchResult[] = [];
+            if (isCjkOrDigit) {
+                const [twseResults, tpexResults, yahooResults] = await Promise.all([
+                    this.searchTW(trimmed),
+                    this.searchTPEx(trimmed),
+                    this.searchYahoo(yahooQuery, 'US'),
+                ]);
+                remoteResults = [...twseResults, ...tpexResults, ...yahooResults];
+            } else {
+                remoteResults = await this.searchYahoo(yahooQuery, 'US');
+            }
+
+            return mergeRankedResults(trimmed, localResults, remoteResults);
+        } catch (error) {
+            console.error("Cross-market search failed:", error);
             return [];
         }
     },
@@ -110,7 +202,7 @@ export const searchService = {
     },
 
     async searchYahoo(query: string, market: 'TW' | 'US' | 'Crypto'): Promise<SearchResult[]> {
-        const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=15`;
+        const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=15&lang=zh-Hant-TW&region=TW`;
 
         try {
             const { data } = await fetchJsonWithFallback<any>(url, { timeoutMs: 5000 });

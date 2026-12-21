@@ -158,4 +158,53 @@ describe('searchService', () => {
         const results = await searchService.searchYahoo('TEST', 'US');
         expect(results).toEqual([]);
     });
+
+    it('supports cross-market bilingual Chinese search for US stocks and Crypto', async () => {
+        (globalThis.fetch as any).mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ suggestions: [], quotes: [] }),
+        });
+
+        const nvdaHits = await searchService.searchAll('輝達');
+        expect(nvdaHits[0]?.symbol).toBe('NVDA');
+        expect(nvdaHits[0]?.market).toBe('US');
+        expect(nvdaHits[0]?.name).toContain('輝達');
+        expect(nvdaHits[0]?.name).toContain('NVIDIA');
+
+        const btcHits = await searchService.searchAll('比特幣');
+        expect(btcHits[0]?.symbol).toBe('BTC-USD');
+        expect(btcHits[0]?.market).toBe('Crypto');
+    });
+
+    it('returns both TW stock and US ADR when searching TSMC cross-market', async () => {
+        (globalThis.fetch as any).mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ quotes: [] }),
+        });
+
+        const hits = await searchService.searchAll('TSMC');
+        const symbols = hits.map((h) => h.symbol);
+        expect(symbols).toContain('2330.TW');
+        expect(symbols).toContain('TSM');
+    });
+
+    it('preserves official TWSE Chinese name when deduplicating against Yahoo English name', async () => {
+        const twSpy = vi.spyOn(searchService, 'searchTW').mockResolvedValue([
+            { symbol: '9999.TW', name: '官方測試股', market: 'TW', type: 'stock' },
+        ]);
+        const tpexSpy = vi.spyOn(searchService, 'searchTPEx').mockResolvedValue([]);
+        const yahooSpy = vi.spyOn(searchService, 'searchYahoo').mockResolvedValue([
+            { symbol: '9999.TW', name: 'Official Test Corp', market: 'TW', type: 'stock' },
+        ]);
+
+        const results = await searchService.search('9999', 'TW');
+        expect(results).toHaveLength(1);
+        expect(results[0].name).toBe('官方測試股');
+
+        twSpy.mockRestore();
+        tpexSpy.mockRestore();
+        yahooSpy.mockRestore();
+    });
 });

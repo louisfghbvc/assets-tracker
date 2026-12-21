@@ -13,6 +13,9 @@ export interface PriceResult {
     symbol: string;
     price: number;
     extendedHours?: ExtendedHoursQuote;
+    previousClose?: number;
+    change?: number;
+    changePercent?: number;
 }
 
 export interface QuoteSnapshot extends PriceResult {
@@ -290,7 +293,7 @@ export const priceService = {
 
         try {
             if (!(window as any).__TAURI_INTERNALS__) {
-                return await this.fetchPricesWeb(symbols);
+                return await this.fetchPricesWebInternal(symbols, true);
             } else {
                 const { invoke } = await import("@tauri-apps/api/core");
                 return await invoke("fetch_prices", { symbols });

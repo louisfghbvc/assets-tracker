@@ -37,13 +37,17 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
     }, [isOpen]);
 
     const performSearch = useCallback(async (query: string, currentMarket: 'TW' | 'US' | 'Crypto') => {
-        if (query.length < 2) {
+        const trimmed = query.trim();
+        const hasCjk = /[\u4e00-\u9fff]/.test(trimmed);
+        if (trimmed.length < 2 && !(trimmed.length >= 1 && hasCjk)) {
             setSuggestions([]);
             return;
         }
 
         setIsSearching(true);
-        const results = await searchService.search(query, currentMarket);
+        const results = typeof searchService.searchAll === 'function'
+            ? await searchService.searchAll(trimmed)
+            : await searchService.search(trimmed, currentMarket);
         setSuggestions(results);
         setIsSearching(false);
         setShowSuggestions(results.length > 0);
@@ -54,7 +58,7 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
             if (symbol && !name) { // Only search if symbol is typed but name isn't manually set yet
                 performSearch(symbol, market);
             }
-        }, 500);
+        }, 250);
 
         return () => clearTimeout(timer);
     }, [symbol, market, performSearch, name]);

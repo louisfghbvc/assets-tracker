@@ -6377,6 +6377,73 @@ input:focus {
   white-space: nowrap;
 }
 
+.balance-daily-pnl {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+}
+
+.daily-pnl-label {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.daily-pnl-value {
+  font-weight: 700;
+  color: var(--text-sub);
+}
+
+.daily-pnl-value.positive {
+  color: var(--success);
+}
+
+.daily-pnl-value.negative {
+  color: var(--accent);
+}
+
+.daily-pnl-value.neutral {
+  color: var(--text-sub);
+}
+
+.asset-day-pnl {
+  margin-left: auto;
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.asset-day-pnl.compact {
+  margin-left: 2px;
+  font-size: 0.66rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pill-bg);
+}
+
+.asset-day-pnl-label {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.asset-day-pnl.positive {
+  color: var(--success);
+}
+
+.asset-day-pnl.negative {
+  color: var(--accent);
+}
+
+.asset-day-pnl.neutral {
+  color: var(--text-muted);
+}
+
 /* Allocation Bar & Market Filter Chips */
 .balance-allocation-wrap {
   display: flex;
@@ -6564,20 +6631,21 @@ input:focus {
 .asset-sort-bar {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 0;
   border-radius: 0;
   background: transparent;
   border: none;
+  flex-wrap: wrap;
 }
 
 .sort-pill {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;

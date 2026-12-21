@@ -70,10 +70,50 @@ const TREND_RANGE_LABEL_KEYS = {
 } as const;
 const ASSETS_LIVE_FLUSH_MS = 500;
 const ASSETS_SORT_MODE_KEY = 'assets_sort_mode';
-type AssetSortMode = 'weight' | 'profitPct' | 'profitValue';
-const VALID_ASSET_SORT_MODES: readonly AssetSortMode[] = ['weight', 'profitPct', 'profitValue'];
+type AssetSortMode = 'weight' | 'profitPct' | 'profitValue' | 'dayChangePct';
+const VALID_ASSET_SORT_MODES: readonly AssetSortMode[] = ['weight', 'profitPct', 'profitValue', 'dayChangePct'];
+const ASSETS_PREV_CLOSE_KEY = 'assets_prev_close_v1';
 export type AppTheme = 'dark' | 'light';
 const APP_THEME_KEY = 'app_theme';
+
+function getLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function loadDailyPrevCloseMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(ASSETS_PREV_CLOSE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.date !== getLocalDateKey() || typeof parsed.map !== 'object' || !parsed.map) {
+      return {};
+    }
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed.map)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveDailyPrevCloseMap(map: Record<string, number>): void {
+  try {
+    localStorage.setItem(ASSETS_PREV_CLOSE_KEY, JSON.stringify({
+      date: getLocalDateKey(),
+      map,
+    }));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 function formatWeightPct(pct: number): string {
   if (!Number.isFinite(pct) || pct <= 0) return '0.0%';
@@ -95,6 +135,7 @@ function App() {
   const [syncStatus, setSyncStatus] = useState<string>("");
   const [exchangeRate, setExchangeRate] = useState<number>(32.5);
   const [extendedQuotes, setExtendedQuotes] = useState<Record<string, ExtendedHoursQuote>>({});
+  const [dailyPrevCloseMap, setDailyPrevCloseMap] = useState<Record<string, number>>(loadDailyPrevCloseMap);
   const [assetsAutoLive, setAssetsAutoLive] = useState<boolean>(() => loadTerminalPreferences().autoRefresh);
   const [assetsLiveState, setAssetsLiveState] = useState<LiveStreamState>('connecting');
   const [assetsLiveSource, setAssetsLiveSource] = useState<LiveStreamSource>('polling');
@@ -177,6 +218,36 @@ function App() {
       localStorage.setItem(APP_THEME_KEY, appTheme);
     } catch { /* private browsing */ }
   }, [appTheme]);
+
+  const syncPrevClosesFromResults = useCallback((results: PriceResult[]) => {
+    if (results.length === 0) return;
+    setDailyPrevCloseMap((prev) => {
+      let next: Record<string, number> | null = null;
+      for (const res of results) {
+        if (!res?.symbol) continue;
+        const rawPrev =
+          typeof res.previousClose === 'number' && Number.isFinite(res.previousClose) && res.previousClose > 0
+            ? res.previousClose
+            : typeof res.change === 'number' && Number.isFinite(res.change) && res.price - res.change > 0
+              ? res.price - res.change
+              : undefined;
+        if (rawPrev === undefined) continue;
+        const symUpper = res.symbol.trim().toUpperCase();
+        const normUpper = toChartQuerySymbol(res.symbol).toUpperCase();
+        for (const k of [symUpper, normUpper]) {
+          if (!k) continue;
+          const cur = next ? next[k] : prev[k];
+          if (cur !== rawPrev) {
+            if (!next) next = { ...prev };
+            next[k] = rawPrev;
+          }
+        }
+      }
+      if (!next) return prev;
+      saveDailyPrevCloseMap(next);
+      return next;
+    });
+  }, []);
 
   // Close header overflow menu on outside click or Escape
   useEffect(() => {
@@ -646,6 +717,7 @@ function App() {
 
       if (uniqueSymbols.length > 0) {
         syncExtendedQuotesFromResults(uniqueSymbols, prices);
+        syncPrevClosesFromResults(prices);
         if (prices.length > 0) {
           const priceMap = new Map<string, number>();
           for (const p of prices) {
@@ -800,6 +872,7 @@ function App() {
         fetchedPrices = await priceService.fetchPrices(symbolsToFetch);
         if (!isMountedRef.current || typeof window === 'undefined') return;
         syncExtendedQuotesFromResults(symbolsToFetch, fetchedPrices);
+        syncPrevClosesFromResults(fetchedPrices);
       }
 
       const priceMap = new Map<string, number>(freshLiveMap);
@@ -1030,6 +1103,7 @@ function App() {
       const currentAssets = assetsRef.current ?? [];
       const currentLive = liveAssetPricesRef.current;
       const regularUpdates: Record<string, number> = {};
+      const prevCloseUpdates: Record<string, number> = {};
       const extendedSet = new Map<string, ExtendedHoursQuote>();
       const extendedClear = new Set<string>();
       const flashes: Array<[string, 'up' | 'down']> = [];
@@ -1099,6 +1173,33 @@ function App() {
             extendedClear.add(k);
           }
         }
+        if (
+          (tick.session === 'regular' || tick.session === undefined)
+          && typeof tick.change === 'number'
+          && Number.isFinite(tick.change)
+        ) {
+          const derivedPrev = tick.price - tick.change;
+          if (Number.isFinite(derivedPrev) && derivedPrev > 0) {
+            for (const k of matchedKeys) {
+              prevCloseUpdates[k] = derivedPrev;
+            }
+          }
+        }
+      }
+
+      if (Object.keys(prevCloseUpdates).length > 0) {
+        setDailyPrevCloseMap((prev) => {
+          let next: Record<string, number> | null = null;
+          for (const [k, v] of Object.entries(prevCloseUpdates)) {
+            if (prev[k] !== v) {
+              if (!next) next = { ...prev };
+              next[k] = v;
+            }
+          }
+          if (!next) return prev;
+          saveDailyPrevCloseMap(next);
+          return next;
+        });
       }
 
       if (Object.keys(regularUpdates).length > 0) {
@@ -1249,15 +1350,50 @@ function App() {
       const costTwd = asset.totalCostBasis * fx;
       const profitTwd = asset.profit * fx;
       const weightPct = totalBalance > 0 ? (valueTwd / totalBalance) * 100 : 0;
+
+      const symUpper = asset.symbol.trim().toUpperCase();
+      const normUpper = toChartQuerySymbol(asset.symbol).toUpperCase();
+      const prevClose = !LIVE_EXCLUDED_SYMBOLS.has(symUpper)
+        ? (dailyPrevCloseMap[symUpper] ?? dailyPrevCloseMap[normUpper])
+        : undefined;
+      const hasDayChange =
+        typeof prevClose === 'number'
+        && Number.isFinite(prevClose)
+        && prevClose > 0
+        && typeof asset.currentPrice === 'number'
+        && Number.isFinite(asset.currentPrice)
+        && asset.currentPrice > 0;
+      const dayChangePerUnit = hasDayChange ? asset.currentPrice - prevClose : null;
+      const dayChange = hasDayChange && dayChangePerUnit !== null ? dayChangePerUnit * asset.quantity : null;
+      const dayChangePct = hasDayChange && dayChangePerUnit !== null ? (dayChangePerUnit / prevClose) * 100 : null;
+      const dayChangeTwd = hasDayChange && dayChange !== null ? dayChange * fx : null;
+      const prevValueTwd = hasDayChange ? prevClose * asset.quantity * fx : null;
+
       return {
         ...asset,
         valueTwd,
         costTwd,
         profitTwd,
         weightPct,
+        hasDayChange,
+        dayChange,
+        dayChangePct,
+        dayChangeTwd,
+        prevValueTwd,
       };
     });
-  }, [mergedAssets, exchangeRate, totalBalance]);
+  }, [mergedAssets, exchangeRate, totalBalance, dailyPrevCloseMap]);
+
+  const portfolioDailyPnl = useMemo(() => {
+    const known = weightedAssets.filter((a) => a.hasDayChange);
+    if (known.length === 0) {
+      return { hasData: false, amountTwd: 0, percent: 0 };
+    }
+    const amountTwd = known.reduce((sum, a) => sum + (a.dayChangeTwd ?? 0), 0);
+    const prevTotalTwd = totalBalance - amountTwd;
+    const percent = prevTotalTwd > 0 ? (amountTwd / prevTotalTwd) * 100 : 0;
+    return { hasData: true, amountTwd, percent };
+  }, [weightedAssets, totalBalance]);
 
   const marketStats = useMemo(() => {
     const stats: Record<string, { totalValue: number; totalCost: number; count: number }> = {
@@ -1311,6 +1447,12 @@ function App() {
       }
       if (assetSortMode === 'profitValue') {
         return (b.profitTwd - a.profitTwd) || (b.valueTwd - a.valueTwd);
+      }
+      if (assetSortMode === 'dayChangePct') {
+        if (a.hasDayChange !== b.hasDayChange) {
+          return a.hasDayChange ? -1 : 1;
+        }
+        return ((b.dayChangePct ?? 0) - (a.dayChangePct ?? 0)) || (b.valueTwd - a.valueTwd);
       }
       return (b.valueTwd - a.valueTwd) || a.symbol.localeCompare(b.symbol);
     });
@@ -1650,6 +1792,28 @@ function App() {
                   <span className="balance-fx-chip">USD/TWD {exchangeRate.toFixed(2)}</span>
                 )}
               </div>
+              {portfolioDailyPnl.hasData && (
+                <div className="balance-daily-pnl" data-testid="daily-pnl-row">
+                  <span className="daily-pnl-label">{t('todayPnl')}</span>
+                  <span
+                    className={`daily-pnl-value ${
+                      portfolioDailyPnl.amountTwd > 0.005
+                        ? 'positive'
+                        : portfolioDailyPnl.amountTwd < -0.005
+                          ? 'negative'
+                          : 'neutral'
+                    }`}
+                    data-testid="daily-pnl-value"
+                  >
+                    {displayValue(
+                      Math.abs(portfolioDailyPnl.amountTwd),
+                      portfolioDailyPnl.amountTwd >= 0 ? '+$' : '-$',
+                    )}{' '}
+                    ({portfolioDailyPnl.percent >= 0 ? '+' : ''}
+                    {portfolioDailyPnl.percent.toFixed(2)}%)
+                  </span>
+                </div>
+              )}
             </div>
 
             {activeTab === 'assets' && activeMarketStats.length > 0 && (
@@ -1760,6 +1924,7 @@ function App() {
                       { mode: 'weight', label: t('sortByWeight') },
                       { mode: 'profitPct', label: t('sortByReturn') },
                       { mode: 'profitValue', label: t('sortByPnl') },
+                      { mode: 'dayChangePct', label: t('sortByToday') },
                     ] as const).map(opt => (
                       <button
                         key={opt.mode}
@@ -1848,6 +2013,29 @@ function App() {
                           </span>
                           <span className="unit-suffix">{t('perUnit')}</span>
                         </button>
+                        {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && extQuote && (
+                          <span
+                            className={`asset-day-pnl compact ${
+                              asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
+                            }`}
+                            data-testid={`asset-day-pnl-${asset.symbol}`}
+                            title={t('todayPnl')}
+                          >
+                            {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%
+                          </span>
+                        )}
+                        {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && !extQuote && (
+                          <span
+                            className={`asset-day-pnl ${
+                              asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
+                            }`}
+                            data-testid={`asset-day-pnl-${asset.symbol}`}
+                          >
+                            <span className="asset-day-pnl-label">{t('todayPnl')}</span>{' '}
+                            {displayValue(Math.abs(asset.dayChange), asset.dayChange >= 0 ? '+$' : '-$')} (
+                            {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%)
+                          </span>
+                        )}
                         {extQuote && (() => {
                           const isUp = extQuote.changePercent > 0;
                           const isDown = extQuote.changePercent < 0;
@@ -1921,6 +2109,19 @@ function App() {
                               <span className="label">{t('twdEquivalent')}</span>
                               <span className="value">
                                 {hideValues ? '****' : `$${asset.valueTwd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                              </span>
+                            </div>
+                          )}
+                          {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && (
+                            <div className="summary-stat">
+                              <span className="label">{t('todayPnl')}</span>
+                              <span
+                                className={`value daily-pnl-value ${
+                                  asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
+                                }`}
+                              >
+                                {displayValue(Math.abs(asset.dayChange), asset.dayChange >= 0 ? '+$' : '-$')} (
+                                {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%)
                               </span>
                             </div>
                           )}

@@ -1048,4 +1048,67 @@ describe('App', () => {
             if (createdMeta) themeColorMeta.remove();
         }
     });
+
+    it('computes portfolio and per-holding Today PnL, sorts by today change, and masks amounts in Privacy Mode', async () => {
+        localStorage.setItem('google_access_token', 'fake-token');
+        localStorage.setItem('user_profile', JSON.stringify({ name: 'PnL Tester', email: 'pnl@example.com', picture: '' }));
+        localStorage.setItem('app_language', 'zh');
+        const mockAssets = [
+            { id: 1, symbol: '2330.TW', name: '台積電', market: 'TW', quantity: 100, currentPrice: 1000, cost: 900, type: 'stock', source: 'manual' },
+            { id: 2, symbol: 'NVDA', name: 'NVIDIA', market: 'US', quantity: 10, currentPrice: 100, cost: 80, type: 'stock', source: 'manual' },
+        ];
+        vi.mocked(useLiveQuery).mockImplementation((fn: any) => {
+            const key = fn.toString();
+            if (key.includes('sellRecords') || key.includes('SellRecord')) return [];
+            if (key.includes('history') || key.includes('History')) return [];
+            if (key.includes('exchangeConfigs')) return [];
+            return mockAssets;
+        });
+        const fxSpy = vi.spyOn(priceService, 'fetchExchangeRate').mockResolvedValue(30);
+        const pricesSpy = vi.spyOn(priceService, 'fetchPrices').mockResolvedValue([
+            { symbol: '2330.TW', price: 1000, previousClose: 1020 }, // -20 * 100 = -2,000 TWD (-1.96%)
+            { symbol: 'NVDA', price: 100, previousClose: 95 }, // +5 * 10 = +50 USD = +1,500 TWD (+5.26%)
+        ]);
+        const countSpy = vi.spyOn(db.assets, 'count').mockResolvedValue(mockAssets.length);
+        const toArraySpy = vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
+        const configsSpy = vi.spyOn(db.exchangeConfigs, 'toArray').mockResolvedValue([]);
+        const bulkUpdateSpy = vi.spyOn(db.assets, 'bulkUpdate').mockResolvedValue(undefined as any);
+        const snapshotSpy = vi.spyOn(historyService, 'saveDailySnapshot').mockResolvedValue(undefined as any);
+
+        try {
+            render(<App />);
+            await waitFor(() => {
+                expect(screen.getByTestId('daily-pnl-row')).toBeInTheDocument();
+            });
+
+            // Net daily PnL = -2,000 + 1,500 = -500 TWD; total = 100,000 + 30,000 = 130,000; prev = 130,500 -> -0.38%
+            const dailyVal = screen.getByTestId('daily-pnl-value');
+            expect(dailyVal).toHaveTextContent('-$500');
+            expect(dailyVal).toHaveTextContent('-0.38%');
+            expect(dailyVal.className).toContain('negative');
+
+            expect(screen.getByTestId('asset-day-pnl-2330.TW')).toHaveTextContent('-$2,000');
+            expect(screen.getByTestId('asset-day-pnl-NVDA')).toHaveTextContent('+$50');
+
+            // Sort by Today ↓ -> NVDA (+5.26%) before 2330.TW (-1.96%)
+            fireEvent.click(screen.getByTestId('asset-sort-dayChangePct'));
+            const orderedSymbols = Array.from(document.querySelectorAll('.asset-item[data-symbol]'))
+                .map((el) => el.getAttribute('data-symbol'));
+            expect(orderedSymbols).toEqual(['NVDA', '2330.TW']);
+
+            // Privacy Mode masks dollar amount while preserving %
+            fireEvent.click(screen.getByTestId('privacy-toggle'));
+            expect(screen.getByTestId('daily-pnl-value')).toHaveTextContent('**** (-0.38%)');
+            expect(screen.getByTestId('asset-day-pnl-NVDA')).toHaveTextContent('**** (+5.26%)');
+        } finally {
+            localStorage.removeItem('assets_prev_close_v1');
+            countSpy.mockRestore();
+            fxSpy.mockRestore();
+            pricesSpy.mockRestore();
+            toArraySpy.mockRestore();
+            configsSpy.mockRestore();
+            bulkUpdateSpy.mockRestore();
+            snapshotSpy.mockRestore();
+        }
+    });
 });

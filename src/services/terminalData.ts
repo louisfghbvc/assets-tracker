@@ -5,6 +5,12 @@ import { priceService, type CandleData, type ExtendedHoursQuote, type QuoteSnaps
 export type { ExtendedHoursQuote } from './price';
 import { fetchViaProxy } from './proxy';
 import { searchService } from './search';
+import {
+    enrichResultName,
+    formatBilingualName,
+    hasCjkCharacters,
+    searchLocalBilingualCatalog,
+} from '../data/bilingualStockCatalog';
 
 export type TerminalTimeframe = '5m' | '15m' | '30m' | '60m' | '1d' | '1wk' | '1mo';
 export type TerminalRange = '1M' | '3M' | '6M' | '1Y' | '3Y' | 'ALL';
@@ -519,14 +525,33 @@ export async function searchTerminalSymbols(query: string): Promise<WatchlistIte
 
     const qUpper = foldHalfWidthUpper(trimmed);
     const results: WatchlistItem[] = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, number>();
 
     const pushItem = (item: WatchlistItem) => {
         const norm = normalizeTerminalSymbol(item.symbol);
-        if (!norm || seen.has(norm)) return;
-        seen.add(norm);
-        results.push({ ...item, symbol: norm });
+        if (!norm) return;
+        const enrichedName = enrichResultName(norm, item.name || norm);
+        const existingIdx = seen.get(norm);
+        if (existingIdx !== undefined) {
+            const existing = results[existingIdx];
+            if (hasCjkCharacters(enrichedName) && !hasCjkCharacters(existing.name)) {
+                results[existingIdx] = { ...existing, name: enrichedName };
+            }
+            return;
+        }
+        seen.set(norm, results.length);
+        results.push({ ...item, symbol: norm, name: enrichedName });
     };
+
+    // 1. Instant bilingual local catalog & quick index matches (0ms, supports CN/EN aliases)
+    const localHits = searchLocalBilingualCatalog(trimmed, 'ALL', 12);
+    for (const entry of localHits) {
+        pushItem({
+            symbol: entry.symbol,
+            name: formatBilingualName(entry),
+            market: entry.market,
+        });
+    }
 
     for (const item of QUICK_INDEX_CATALOG) {
         if (
@@ -537,14 +562,22 @@ export async function searchTerminalSymbols(query: string): Promise<WatchlistIte
         }
     }
 
-    // Direct Yahoo Finance search via configured Cloudflare Worker when available
-    let yahooHit = false;
-    try {
-        const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(trimmed)}&quotesCount=12`;
-        const workerRes = await fetchViaProxy(url, 5000);
-        if (workerRes) {
+    // 2. Always query official TWSE/TPEx for CJK or numeric queries in parallel with Yahoo
+    const isTaiwanOrCjk = hasCjkCharacters(trimmed) || /^\d/.test(trimmed);
+    const firstNonTwLocal = localHits.find((entry) => entry.market !== 'TW' && entry.market !== 'Index');
+    const yahooQuery =
+        hasCjkCharacters(trimmed) && firstNonTwLocal
+            ? firstNonTwLocal.symbol.replace(/-USD(T)?$/i, '')
+            : trimmed;
+
+    const fetchYahooViaWorker = async (): Promise<WatchlistItem[]> => {
+        try {
+            const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(yahooQuery)}&quotesCount=12&lang=zh-Hant-TW&region=TW`;
+            const workerRes = await fetchViaProxy(url, 5000);
+            if (!workerRes) return [];
             const data = await workerRes.json();
             const quotes = Array.isArray(data?.quotes) ? data.quotes : [];
+            const out: WatchlistItem[] = [];
             for (const q of quotes) {
                 if (
                     q?.symbol
@@ -553,37 +586,62 @@ export async function searchTerminalSymbols(query: string): Promise<WatchlistIte
                         || q.quoteType === 'CRYPTOCURRENCY'
                         || q.quoteType === 'INDEX')
                 ) {
-                    yahooHit = true;
                     const sym = normalizeTerminalSymbol(q.symbol);
-                    pushItem({
+                    out.push({
                         symbol: sym,
                         name: q.shortname || q.longname || sym,
                         market: mapYahooQuoteTypeToMarket(sym, q.quoteType),
                     });
                 }
             }
+            return out;
+        } catch {
+            return [];
         }
-    } catch {
-        // Fallback to searchService below
-    }
+    };
 
-    if (!yahooHit) {
-        const isTaiwanQuery = /[\d\u4e00-\u9fff]/.test(trimmed);
-        const searchLists = isTaiwanQuery
-            ? [await searchService.search(trimmed, 'TW')]
-            : await Promise.all([
-                searchService.search(trimmed, 'US'),
-                searchService.search(trimmed, 'Crypto'),
-            ]);
+    if (isTaiwanOrCjk) {
+        const [twseRes, tpexRes, yahooWorkerRes] = await Promise.all([
+            searchService.searchTW(trimmed).catch(() => []),
+            searchService.searchTPEx(trimmed).catch(() => []),
+            fetchYahooViaWorker(),
+        ]);
 
-        for (const list of searchLists) {
-            for (const item of list) {
+        for (const item of [...twseRes, ...tpexRes]) {
+            const sym = normalizeTerminalSymbol(item.symbol);
+            pushItem({ symbol: sym, name: item.name || sym, market: 'TW' });
+        }
+        if (yahooWorkerRes.length > 0) {
+            for (const item of yahooWorkerRes) pushItem(item);
+        } else {
+            const fallbackYahoo = await searchService.searchYahoo(yahooQuery, 'US').catch(() => []);
+            for (const item of fallbackYahoo) {
                 const sym = normalizeTerminalSymbol(item.symbol);
                 pushItem({
                     symbol: sym,
                     name: item.name || sym,
                     market: item.market === 'Crypto' ? 'Crypto' : inferTerminalMarket(sym),
                 });
+            }
+        }
+    } else {
+        const yahooWorkerRes = await fetchYahooViaWorker();
+        if (yahooWorkerRes.length > 0) {
+            for (const item of yahooWorkerRes) pushItem(item);
+        } else {
+            const searchLists = await Promise.all([
+                searchService.search(trimmed, 'US').catch(() => []),
+                searchService.search(trimmed, 'Crypto').catch(() => []),
+            ]);
+            for (const list of searchLists) {
+                for (const item of list) {
+                    const sym = normalizeTerminalSymbol(item.symbol);
+                    pushItem({
+                        symbol: sym,
+                        name: item.name || sym,
+                        market: item.market === 'Crypto' ? 'Crypto' : inferTerminalMarket(sym),
+                    });
+                }
             }
         }
     }

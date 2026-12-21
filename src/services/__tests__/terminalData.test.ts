@@ -18,6 +18,7 @@ import {
     sanitizeCandles,
     saveTerminalPreferences,
     saveWatchlist,
+    searchTerminalSymbols,
     symbolsMatch,
     TERMINAL_PREFS_KEY,
     TERMINAL_WATCHLIST_KEY,
@@ -25,6 +26,7 @@ import {
 } from '../terminalData';
 import { priceService } from '../price';
 import * as proxyModule from '../proxy';
+import { searchService } from '../search';
 
 describe('terminalData', () => {
     beforeEach(() => {
@@ -282,6 +284,39 @@ describe('terminalData', () => {
 
             vi.spyOn(priceService, 'fetchPrices').mockRejectedValueOnce(new Error('network error'));
             expect(await fetchLatestTerminalQuote('2330.TW')).toBeNull();
+        });
+    });
+
+    describe('searchTerminalSymbols', () => {
+        it('returns US stock NVDA when searching Chinese alias 輝達', async () => {
+            vi.spyOn(proxyModule, 'fetchViaProxy').mockResolvedValue(null);
+            vi.spyOn(searchService, 'searchTW').mockResolvedValue([]);
+            vi.spyOn(searchService, 'searchTPEx').mockResolvedValue([]);
+            vi.spyOn(searchService, 'searchYahoo').mockResolvedValue([]);
+
+            const results = await searchTerminalSymbols('輝達');
+            expect(results[0]?.symbol).toBe('NVDA');
+            expect(results[0]?.market).toBe('US');
+            expect(results[0]?.name).toContain('輝達');
+        });
+
+        it('still queries TWSE and TPEx for 台積電 even when Yahoo returns a hit', async () => {
+            vi.spyOn(proxyModule, 'fetchViaProxy').mockResolvedValue({
+                json: async () => ({
+                    quotes: [{ symbol: 'TSM', shortname: 'Taiwan Semiconductor', quoteType: 'EQUITY' }],
+                }),
+            } as any);
+            const twSpy = vi.spyOn(searchService, 'searchTW').mockResolvedValue([
+                { symbol: '2330.TW', name: '台積電', market: 'TW', type: 'stock' },
+            ]);
+            const tpexSpy = vi.spyOn(searchService, 'searchTPEx').mockResolvedValue([]);
+
+            const results = await searchTerminalSymbols('台積電');
+            expect(twSpy).toHaveBeenCalledWith('台積電');
+            expect(tpexSpy).toHaveBeenCalledWith('台積電');
+            const symbols = results.map((r) => r.symbol);
+            expect(symbols).toContain('2330.TW');
+            expect(symbols).toContain('TSM');
         });
     });
 });
