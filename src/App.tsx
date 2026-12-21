@@ -1584,11 +1584,13 @@ function App() {
                 </button>
               </div>
               {totalRealizedGainTWD !== null && (
-                <span className={`balance-realized-pill ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`}>
+                <span className="balance-realized-pill">
                   {t('realized')}{' '}
-                  {hideValues
-                    ? '****'
-                    : `${totalRealizedGainTWD >= 0 ? '+' : '-'}$${Math.abs(totalRealizedGainTWD).toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
+                  <span className={`realized-amount ${totalRealizedGainTWD >= 0 ? 'positive' : 'negative'}`}>
+                    {hideValues
+                      ? '****'
+                      : `${totalRealizedGainTWD >= 0 ? '+' : '-'}$${Math.abs(totalRealizedGainTWD).toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
+                  </span>
                 </span>
               )}
             </div>
@@ -1734,13 +1736,6 @@ function App() {
 
               <div className="assets-list">
                 {filteredSortedAssets.map((asset) => {
-                  const marketTag = asset.market === 'TW'
-                    ? t('marketChipTW')
-                    : asset.market === 'US'
-                      ? t('marketChipUS')
-                      : asset.market === 'Crypto'
-                        ? t('marketChipCrypto')
-                        : asset.market;
                   const extQuote = asset.market === 'US'
                     ? extendedQuotes[asset.symbol.trim().toUpperCase()]
                     : undefined;
@@ -1792,7 +1787,6 @@ function App() {
                             {displayValue(Math.abs(asset.profit), asset.profit >= 0 ? '+$' : '-$')} ({asset.profitPercent >= 0 ? '+' : ''}{asset.profitPercent.toFixed(1)}%)
                           </span>
                         </div>
-                        <ChevronRight size={16} className={`expand-chevron ${expandedSymbol === asset.symbol ? 'rotated' : ''}`} />
                       </div>
 
                       <div className="broker-row-quote">
@@ -1812,7 +1806,7 @@ function App() {
                           </span>
                           <span className="unit-suffix">{t('perUnit')}</span>
                         </button>
-                        {extQuote ? (() => {
+                        {extQuote && (() => {
                           const isUp = extQuote.changePercent > 0;
                           const isDown = extQuote.changePercent < 0;
                           return (
@@ -1850,9 +1844,7 @@ function App() {
                               </span>
                             </p>
                           );
-                        })() : (
-                          <span className={`market-mini-tag market-${asset.market.toLowerCase()}`}>{marketTag}</span>
-                        )}
+                        })()}
                       </div>
 
                       <div className="asset-weight-track" aria-hidden="true">
