@@ -1996,46 +1996,37 @@ function App() {
                         </div>
                       </div>
 
-                      <div className="broker-row-quote">
-                        <button
-                          type="button"
-                          className="market-per-unit clickable"
-                          data-testid={`open-terminal-price-${asset.symbol}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openInTerminal(asset.symbol);
-                          }}
-                          title={t('openInTerminal')}
-                        >
-                          <CandlestickChart size={12} />
-                          <span>
-                            ${(asset.currentPrice || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                          </span>
-                          <span className="unit-suffix">{t('perUnit')}</span>
-                        </button>
-                        {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && extQuote && (
-                          <span
-                            className={`asset-day-pnl compact ${
-                              asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
-                            }`}
-                            data-testid={`asset-day-pnl-${asset.symbol}`}
-                            title={t('todayPnl')}
+                      <div className={`broker-row-quote${extQuote ? ' has-ext-quote' : ''}`}>
+                        <div className="broker-row-quote-main">
+                          <button
+                            type="button"
+                            className="market-per-unit clickable"
+                            data-testid={`open-terminal-price-${asset.symbol}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openInTerminal(asset.symbol);
+                            }}
+                            title={t('openInTerminal')}
                           >
-                            {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%
-                          </span>
-                        )}
-                        {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && !extQuote && (
-                          <span
-                            className={`asset-day-pnl ${
-                              asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
-                            }`}
-                            data-testid={`asset-day-pnl-${asset.symbol}`}
-                          >
-                            <span className="asset-day-pnl-label">{t('todayPnl')}</span>{' '}
-                            {displayValue(Math.abs(asset.dayChange), asset.dayChange >= 0 ? '+$' : '-$')} (
-                            {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%)
-                          </span>
-                        )}
+                            <CandlestickChart size={12} />
+                            <span>
+                              ${(asset.currentPrice || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                            </span>
+                            <span className="unit-suffix">{t('perUnit')}</span>
+                          </button>
+                          {asset.hasDayChange && asset.dayChange !== null && asset.dayChangePct !== null && (
+                            <span
+                              className={`asset-day-pnl ${
+                                asset.dayChange > 0.0001 ? 'positive' : asset.dayChange < -0.0001 ? 'negative' : 'neutral'
+                              }`}
+                              data-testid={`asset-day-pnl-${asset.symbol}`}
+                            >
+                              <span className="asset-day-pnl-label">{t('todayPnl')}</span>{' '}
+                              {displayValue(Math.abs(asset.dayChange), asset.dayChange >= 0 ? '+$' : '-$')} (
+                              {asset.dayChangePct >= 0 ? '+' : ''}{asset.dayChangePct.toFixed(2)}%)
+                            </span>
+                          )}
+                        </div>
                         {extQuote && (() => {
                           const isUp = extQuote.changePercent > 0;
                           const isDown = extQuote.changePercent < 0;

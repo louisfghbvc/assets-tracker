@@ -6419,14 +6419,6 @@ input:focus {
   color: var(--text-muted);
 }
 
-.asset-day-pnl.compact {
-  margin-left: 2px;
-  font-size: 0.66rem;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--pill-bg);
-}
-
 .asset-day-pnl-label {
   color: var(--text-muted);
   font-weight: 500;
@@ -6849,12 +6841,19 @@ input:focus {
 
 .broker-row-quote {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
   padding-top: 0;
   padding-left: var(--broker-quote-indent);
   border-top: none;
+  min-width: 0;
+}
+
+.broker-row-quote-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -6896,6 +6895,7 @@ input:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.25;
 }
 
 /* Bottom Proportional Weight Bar */

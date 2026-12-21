@@ -1067,7 +1067,12 @@ describe('App', () => {
         const fxSpy = vi.spyOn(priceService, 'fetchExchangeRate').mockResolvedValue(30);
         const pricesSpy = vi.spyOn(priceService, 'fetchPrices').mockResolvedValue([
             { symbol: '2330.TW', price: 1000, previousClose: 1020 }, // -20 * 100 = -2,000 TWD (-1.96%)
-            { symbol: 'NVDA', price: 100, previousClose: 95 }, // +5 * 10 = +50 USD = +1,500 TWD (+5.26%)
+            {
+                symbol: 'NVDA',
+                price: 100,
+                previousClose: 95, // +5 * 10 = +50 USD = +1,500 TWD (+5.26%)
+                extendedHours: { session: 'overnight', price: 102.5, change: 2.5, changePercent: 2.5 },
+            },
         ]);
         const countSpy = vi.spyOn(db.assets, 'count').mockResolvedValue(mockAssets.length);
         const toArraySpy = vi.spyOn(db.assets, 'toArray').mockResolvedValue(mockAssets as any);
@@ -1089,6 +1094,10 @@ describe('App', () => {
 
             expect(screen.getByTestId('asset-day-pnl-2330.TW')).toHaveTextContent('-$2,000');
             expect(screen.getByTestId('asset-day-pnl-NVDA')).toHaveTextContent('+$50');
+            const nvdaExt = screen.getByTestId('asset-ext-quote-NVDA');
+            expect(nvdaExt).toHaveTextContent('夜盤');
+            expect(nvdaExt).toHaveTextContent('$102.50');
+            expect(nvdaExt).toHaveTextContent('(+2.50%)');
 
             // Sort by Today ↓ -> NVDA (+5.26%) before 2330.TW (-1.96%)
             fireEvent.click(screen.getByTestId('asset-sort-dayChangePct'));
