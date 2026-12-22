@@ -1,6 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FC, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpDown, Moon, Plus, RefreshCw, Search, Star, Sun, X } from 'lucide-react';
+import {
+    ArrowUpDown,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    ChevronUp,
+    FolderKanban,
+    GripVertical,
+    Moon,
+    Pencil,
+    Plus,
+    RefreshCw,
+    Search,
+    Star,
+    Sun,
+    Trash2,
+    X,
+} from 'lucide-react';
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { AssetLogo } from './AssetLogo';
 import type { TerminalHolding } from './TerminalView';
@@ -30,6 +47,19 @@ import {
     type WatchlistItem,
     type WatchlistQuote,
 } from '../services/terminalData';
+import {
+    buildWatchlistSections,
+    createGroup,
+    deleteGroup,
+    loadWatchlistLayout,
+    moveSymbolInLayout,
+    renameGroup,
+    reorderGroup,
+    saveWatchlistLayout,
+    toggleGroupCollapsed,
+    type WatchlistLayout,
+    type WatchlistSection,
+} from '../services/watchlistLayout';
 import { translations, type Language } from '../translations';
 import { AUTO_REFRESH_INTERVAL_MS, getMarketSessionState } from '../utils/marketHours';
 
@@ -52,6 +82,21 @@ interface MergedWatchlistEntry {
     isWatchlist: boolean;
     holdingCurrentPrice?: number;
 }
+
+interface DragState {
+    symbol: string;
+    displaySymbol: string;
+    name: string;
+    sourceGroupId: string | null;
+    targetGroupId: string | null;
+    targetIndex: number;
+    currentY: number;
+    offsetY: number;
+    rowLeft: number;
+    rowWidth: number;
+}
+
+const UNGROUPED_DROP_ID = '__ungrouped__';
 
 const MONOGRAM_COLORS: Record<TerminalMarket, string> = {
     US: '#2563eb',
@@ -114,10 +159,17 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
     const t = translations[language];
 
     const [watchlist, setWatchlist] = useState<WatchlistItem[]>(loadWatchlist);
+    const [layout, setLayout] = useState<WatchlistLayout>(loadWatchlistLayout);
     const [prefs, setPrefs] = useState<TerminalPreferences>(loadTerminalPreferences);
     const [colorScheme, setColorScheme] = useState<MarketColorScheme>(loadMarketColorScheme);
     const [filter, setFilter] = useState<WatchlistFilter>('all');
     const [sortMode, setSortMode] = useState<WatchlistSortMode>('default');
+    const [isOrganizing, setIsOrganizing] = useState<boolean>(false);
+    const [isAddingGroup, setIsAddingGroup] = useState<boolean>(false);
+    const [newGroupName, setNewGroupName] = useState<string>('');
+    const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+    const [editingGroupTitle, setEditingGroupTitle] = useState<string>('');
+    const [dragState, setDragState] = useState<DragState | null>(null);
 
     const [quotes, setQuotes] = useState<Record<string, WatchlistQuote>>(() => {
         const seeded: Record<string, WatchlistQuote> = {};
@@ -159,6 +211,16 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
     const lastParentSyncMapRef = useRef<Map<string, number>>(new Map());
     const lastFallbackSyncAtRef = useRef<number>(0);
     const holdingSymbolsRef = useRef<Set<string>>(new Set());
+    const dragStateRef = useRef<DragState | null>(null);
+    dragStateRef.current = dragState;
+    const listContainerRef = useRef<HTMLDivElement | null>(null);
+    const visibleSectionsRef = useRef<WatchlistSection<MergedWatchlistEntry>[]>([]);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+    }, []);
 
     const mergedEntries = useMemo<MergedWatchlistEntry[]>(() => {
         const bySymbol = new Map<string, MergedWatchlistEntry>();
@@ -569,27 +631,228 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
         onSelectSymbol(normalized);
     };
 
-    const visibleEntries = useMemo(() => {
-        const filtered = mergedEntries.filter((entry) => {
-            if (filter === 'holdings') return entry.isHolding;
-            if (filter === 'watchlist') return entry.isWatchlist;
-            if (filter === 'index') return entry.market === 'Index';
-            return true;
+    const updateLayout = useCallback((updater: (prev: WatchlistLayout) => WatchlistLayout) => {
+        setLayout((prev) => {
+            const next = updater(prev);
+            if (next !== prev) {
+                saveWatchlistLayout(next);
+            }
+            return next;
+        });
+    }, []);
+
+    const cancelActiveDrag = useCallback(() => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+        dragStateRef.current = null;
+        setDragState(null);
+    }, []);
+
+    const handleToggleOrganize = () => {
+        if (isOrganizing) {
+            cancelActiveDrag();
+            setIsOrganizing(false);
+            setIsAddingGroup(false);
+            setNewGroupName('');
+            setEditingGroupId(null);
+            setEditingGroupTitle('');
+            return;
+        }
+        setFilter('all');
+        setSortMode('default');
+        setIsOrganizing(true);
+    };
+
+    const handleCreateGroupSubmit = (e: FormEvent) => {
+        e.preventDefault();
+        const trimmed = newGroupName.trim();
+        if (!trimmed) return;
+        updateLayout((prev) => createGroup(prev, trimmed).layout);
+        setNewGroupName('');
+        setIsAddingGroup(false);
+    };
+
+    const handleRenameGroupSubmit = (e: FormEvent, groupId: string) => {
+        e.preventDefault();
+        const trimmed = editingGroupTitle.trim();
+        if (trimmed) {
+            updateLayout((prev) => renameGroup(prev, groupId, trimmed));
+        }
+        setEditingGroupId(null);
+        setEditingGroupTitle('');
+    };
+
+    const computeDropTarget = useCallback((clientY: number, draggedSymbol: string): { targetGroupId: string | null; targetIndex: number } | null => {
+        const container = listContainerRef.current;
+        if (!container) return null;
+        const sectionEls = Array.from(container.querySelectorAll<HTMLElement>('[data-drop-section="true"]'));
+        if (sectionEls.length === 0) return null;
+
+        let chosen: HTMLElement | null = null;
+        let bestDist = Infinity;
+
+        for (const el of sectionEls) {
+            const rect = el.getBoundingClientRect();
+            if (clientY >= rect.top && clientY <= rect.bottom) {
+                chosen = el;
+                break;
+            }
+            const dist = Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+            if (dist < bestDist) {
+                bestDist = dist;
+                chosen = el;
+            }
+        }
+        if (!chosen) return null;
+
+        const rawId = chosen.getAttribute('data-drop-group-id');
+        const targetGroupId = rawId && rawId !== UNGROUPED_DROP_ID ? rawId : null;
+        const rowEls = Array.from(chosen.querySelectorAll<HTMLElement>('[data-drop-row-symbol]')).filter(
+            (rowEl) => rowEl.getAttribute('data-drop-row-symbol') !== draggedSymbol,
+        );
+
+        let targetIndex = 0;
+        for (const rowEl of rowEls) {
+            const rect = rowEl.getBoundingClientRect();
+            if (rect.top + rect.height / 2 < clientY) {
+                targetIndex += 1;
+            }
+        }
+        return { targetGroupId, targetIndex };
+    }, []);
+
+    const handleStartDrag = (e: ReactPointerEvent<HTMLButtonElement>, entry: MergedWatchlistEntry, sourceGroupId: string | null) => {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveDrag();
+
+        try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+            // Pointer capture may be unsupported in synthetic test events
+        }
+
+        const rowEl = e.currentTarget.closest<HTMLElement>('.watchlist-row');
+        const rowRect = rowEl?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect();
+        const section = visibleSectionsRef.current.find((s) => s.id === sourceGroupId);
+        const nonDragged = section ? section.entries.filter((item) => item.symbol !== entry.symbol) : [];
+        const originalIdx = section ? section.entries.findIndex((item) => item.symbol === entry.symbol) : 0;
+        const initialTargetIndex = Math.max(0, Math.min(originalIdx, nonDragged.length));
+
+        const initialDrag: DragState = {
+            symbol: entry.symbol,
+            displaySymbol: entry.displaySymbol,
+            name: entry.name,
+            sourceGroupId,
+            targetGroupId: sourceGroupId,
+            targetIndex: initialTargetIndex,
+            currentY: e.clientY,
+            offsetY: rowRect.height > 0 ? Math.max(0, Math.min(e.clientY - rowRect.top, rowRect.height)) : 24,
+            rowLeft: rowRect.left,
+            rowWidth: rowRect.width > 0 ? rowRect.width : 320,
+        };
+        dragStateRef.current = initialDrag;
+        setDragState(initialDrag);
+
+        const cleanupListeners = () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+            window.removeEventListener('keydown', onKeyDown);
+            if (dragCleanupRef.current === cleanupListeners) {
+                dragCleanupRef.current = null;
+            }
+        };
+
+        const onPointerMove = (moveEvt: PointerEvent) => {
+            const current = dragStateRef.current;
+            if (!current) return;
+            const target = computeDropTarget(moveEvt.clientY, current.symbol);
+            const nextDrag: DragState = {
+                ...current,
+                currentY: moveEvt.clientY,
+                targetGroupId: target ? target.targetGroupId : current.targetGroupId,
+                targetIndex: target ? target.targetIndex : current.targetIndex,
+            };
+            dragStateRef.current = nextDrag;
+            setDragState(nextDrag);
+        };
+
+        const onPointerUp = () => {
+            const current = dragStateRef.current;
+            cleanupListeners();
+            dragStateRef.current = null;
+            setDragState(null);
+            if (!current) return;
+            const targetSection = visibleSectionsRef.current.find((s) => s.id === current.targetGroupId);
+            const currentSectionSymbols = targetSection ? targetSection.entries.map((it) => it.symbol) : [];
+            updateLayout((prev) => moveSymbolInLayout(
+                prev,
+                current.symbol,
+                current.targetGroupId,
+                current.targetIndex,
+                currentSectionSymbols,
+            ));
+        };
+
+        const onPointerCancel = () => {
+            cleanupListeners();
+            dragStateRef.current = null;
+            setDragState(null);
+        };
+
+        const onKeyDown = (keyEvt: KeyboardEvent) => {
+            if (keyEvt.key === 'Escape') {
+                onPointerCancel();
+            }
+        };
+
+        dragCleanupRef.current = cleanupListeners;
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+        window.addEventListener('keydown', onKeyDown);
+    };
+
+    const visibleSections = useMemo<WatchlistSection<MergedWatchlistEntry>[]>(() => {
+        const filtered = isOrganizing
+            ? mergedEntries
+            : mergedEntries.filter((entry) => {
+                if (filter === 'holdings') return entry.isHolding;
+                if (filter === 'watchlist') return entry.isWatchlist;
+                if (filter === 'index') return entry.market === 'Index';
+                return true;
+            });
+
+        const built = buildWatchlistSections(filtered, layout, {
+            includeEmptyGroups: isOrganizing || filter === 'all',
+            includeEmptyUngrouped: isOrganizing && layout.groups.length > 0 && dragState !== null,
+            ungroupedTitle: t.watchlistUngrouped,
         });
 
-        if (sortMode === 'default') return filtered;
+        if (isOrganizing || sortMode === 'default') return built;
 
-        return [...filtered].sort((a, b) => {
-            const pctA = quotes[a.symbol]?.changePercent;
-            const pctB = quotes[b.symbol]?.changePercent;
-            const hasA = typeof pctA === 'number' && Number.isFinite(pctA);
-            const hasB = typeof pctB === 'number' && Number.isFinite(pctB);
-            if (!hasA && !hasB) return 0;
-            if (!hasA) return 1;
-            if (!hasB) return -1;
-            return sortMode === 'pctDesc' ? pctB - pctA : pctA - pctB;
-        });
-    }, [mergedEntries, filter, sortMode, quotes]);
+        return built.map((section) => ({
+            ...section,
+            entries: [...section.entries].sort((a, b) => {
+                const pctA = quotes[a.symbol]?.changePercent;
+                const pctB = quotes[b.symbol]?.changePercent;
+                const hasA = typeof pctA === 'number' && Number.isFinite(pctA);
+                const hasB = typeof pctB === 'number' && Number.isFinite(pctB);
+                if (!hasA && !hasB) return 0;
+                if (!hasA) return 1;
+                if (!hasB) return -1;
+                return sortMode === 'pctDesc' ? pctB - pctA : pctA - pctB;
+            }),
+        }));
+    }, [mergedEntries, filter, isOrganizing, layout, dragState, sortMode, quotes, t.watchlistUngrouped]);
+    visibleSectionsRef.current = visibleSections;
+
+    const totalVisibleEntries = useMemo(
+        () => visibleSections.reduce((sum, section) => sum + section.entries.length, 0),
+        [visibleSections],
+    );
+    const hasCustomGroups = layout.groups.length > 0;
 
     const liveStatusClass = !prefs.autoRefresh
         ? 'paused'
@@ -632,6 +895,231 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
         { key: 'index', label: t.watchlistFilterIndex },
     ];
 
+    const renderRow = (entry: MergedWatchlistEntry, sectionId: string | null) => {
+        const quote = quotes[entry.symbol];
+        const flash = flashMap[entry.symbol];
+        const change = quote?.change;
+        const changePercent = quote?.changePercent;
+        const dirClass = typeof changePercent !== 'number' || !Number.isFinite(changePercent) || changePercent === 0
+            ? 'neutral'
+            : changePercent > 0
+                ? 'up'
+                : 'down';
+        const deltaText = formatSignedDelta(change, changePercent, quote?.price);
+        const ext = entry.market === 'US' ? quote?.extendedHours : null;
+        const extDirClass = !ext || ext.change === 0
+            ? 'neutral'
+            : ext.change > 0
+                ? 'up'
+                : 'down';
+
+        if (isOrganizing) {
+            const isDraggingSource = dragState?.symbol === entry.symbol;
+            return (
+                <div
+                    key={entry.symbol}
+                    className={`watchlist-row organizing${isDraggingSource ? ' is-dragging-source' : ''}`}
+                    data-testid={`watchlist-row-${entry.symbol}`}
+                    data-drop-row-symbol={entry.symbol}
+                >
+                    <button
+                        type="button"
+                        className="watchlist-drag-handle"
+                        data-testid={`watchlist-drag-handle-${entry.symbol}`}
+                        aria-label={t.watchlistDragHandle}
+                        title={t.watchlistDragHandle}
+                        onPointerDown={(e) => handleStartDrag(e, entry, sectionId)}
+                    >
+                        <GripVertical size={16} />
+                    </button>
+                    <div className="watchlist-row-left">
+                        <div className="watchlist-avatar">
+                            <AssetLogo
+                                symbol={entry.symbol}
+                                market={entry.market}
+                                className="watchlist-logo-container"
+                                fallbackIcon={(
+                                    <span
+                                        className="watchlist-monogram"
+                                        style={{ backgroundColor: MONOGRAM_COLORS[entry.market] }}
+                                    >
+                                        {getMonogramText(entry.symbol)}
+                                    </span>
+                                )}
+                            />
+                        </div>
+                        <div className="watchlist-identity">
+                            <div className="watchlist-symbol-line">
+                                <strong className="watchlist-symbol">{entry.displaySymbol}</strong>
+                                {entry.isHolding && (
+                                    <span
+                                        className="watchlist-holding-dot"
+                                        title={t.watchlistHoldingDot}
+                                        aria-label={t.watchlistHoldingDot}
+                                    />
+                                )}
+                            </div>
+                            <span className="watchlist-name">{entry.name}</span>
+                        </div>
+                    </div>
+                    {hasCustomGroups ? (
+                        <select
+                            className="watchlist-group-select"
+                            data-testid={`watchlist-move-group-${entry.symbol}`}
+                            aria-label={t.watchlistMoveToGroup}
+                            value={sectionId ?? ''}
+                            onChange={(e) => {
+                                const nextGroupId = e.target.value || null;
+                                if (nextGroupId === sectionId) return;
+                                const targetSection = visibleSections.find((s) => s.id === nextGroupId);
+                                const targetSymbols = targetSection ? targetSection.entries.map((it) => it.symbol) : [];
+                                updateLayout((prev) => moveSymbolInLayout(
+                                    prev,
+                                    entry.symbol,
+                                    nextGroupId,
+                                    targetSymbols.length,
+                                    targetSymbols,
+                                ));
+                            }}
+                        >
+                            <option value="">{t.watchlistUngrouped}</option>
+                            {layout.groups.map((g) => (
+                                <option key={g.id} value={g.id}>{g.title}</option>
+                            ))}
+                        </select>
+                    ) : (
+                        <div className="watchlist-row-right">
+                            <span
+                                className={`watchlist-price${flash ? ` flash-${flash}` : ''}`}
+                                data-testid={`watchlist-price-${entry.symbol}`}
+                            >
+                                {quote ? formatPrice(quote.price) : '—'}
+                            </span>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        return (
+            <button
+                key={entry.symbol}
+                type="button"
+                className="watchlist-row"
+                data-testid={`watchlist-row-${entry.symbol}`}
+                onClick={() => onSelectSymbol(entry.symbol)}
+            >
+                <div className="watchlist-row-left">
+                    <div className="watchlist-avatar">
+                        <AssetLogo
+                            symbol={entry.symbol}
+                            market={entry.market}
+                            className="watchlist-logo-container"
+                            fallbackIcon={(
+                                <span
+                                    className="watchlist-monogram"
+                                    style={{ backgroundColor: MONOGRAM_COLORS[entry.market] }}
+                                >
+                                    {getMonogramText(entry.symbol)}
+                                </span>
+                            )}
+                        />
+                    </div>
+                    <div className="watchlist-identity">
+                        <div className="watchlist-symbol-line">
+                            <strong className="watchlist-symbol">{entry.displaySymbol}</strong>
+                            {entry.isHolding && (
+                                <span
+                                    className="watchlist-holding-dot"
+                                    title={t.watchlistHoldingDot}
+                                    aria-label={t.watchlistHoldingDot}
+                                />
+                            )}
+                        </div>
+                        <span className="watchlist-name">{entry.name}</span>
+                    </div>
+                </div>
+
+                <div className="watchlist-row-right">
+                    <span
+                        className={`watchlist-price${flash ? ` flash-${flash}` : ''}`}
+                        data-testid={`watchlist-price-${entry.symbol}`}
+                    >
+                        {quote ? formatPrice(quote.price) : '—'}
+                    </span>
+                    {deltaText && (
+                        <span
+                            className={`watchlist-delta ${dirClass}`}
+                            data-testid={`watchlist-delta-${entry.symbol}`}
+                        >
+                            {deltaText}
+                        </span>
+                    )}
+                    {ext && (
+                        <span
+                            className={`watchlist-ext-line ${extDirClass}`}
+                            data-testid={`watchlist-ext-${entry.symbol}`}
+                        >
+                            {ext.session === 'pre'
+                                ? <Sun size={11} className="ext-session-icon pre" />
+                                : ext.session === 'overnight'
+                                    ? <Moon size={11} className="ext-session-icon overnight" fill="currentColor" />
+                                    : <Moon size={11} className="ext-session-icon post" />}
+                            <span className="watchlist-ext-price">{formatPrice(ext.price)}</span>
+                            {Number.isFinite(ext.change) && Number.isFinite(ext.changePercent) && (
+                                <span>
+                                    {ext.change > 0 ? '+' : ext.change < 0 ? '−' : ''}
+                                    {formatDiffValue(ext.change, ext.price)} ({ext.changePercent >= 0 ? '+' : ''}
+                                    {ext.changePercent.toFixed(2)}%)
+                                </span>
+                            )}
+                        </span>
+                    )}
+                </div>
+            </button>
+        );
+    };
+
+    const renderSectionRows = (section: WatchlistSection<MergedWatchlistEntry>) => {
+        if (section.entries.length === 0) {
+            const isDropActive = dragState !== null && dragState.targetGroupId === section.id;
+            return (
+                <div
+                    className={`watchlist-empty-group-drop${isDropActive ? ' drop-active' : ''}`}
+                    data-testid={`watchlist-empty-group-${section.id ?? 'ungrouped'}`}
+                >
+                    {t.watchlistEmptyGroupDrop}
+                </div>
+            );
+        }
+
+        let nonDraggedIndex = 0;
+        const nodes = [];
+        for (const entry of section.entries) {
+            const isDraggedRow = dragState?.symbol === entry.symbol;
+            if (
+                dragState
+                && !isDraggedRow
+                && dragState.targetGroupId === section.id
+                && dragState.targetIndex === nonDraggedIndex
+            ) {
+                nodes.push(<div key={`drop-before-${entry.symbol}`} className="watchlist-drop-indicator" />);
+            }
+            nodes.push(renderRow(entry, section.id));
+            if (!isDraggedRow) {
+                nonDraggedIndex += 1;
+            }
+        }
+        if (
+            dragState
+            && dragState.targetGroupId === section.id
+            && dragState.targetIndex >= nonDraggedIndex
+        ) {
+            nodes.push(<div key={`drop-end-${section.id ?? 'ungrouped'}`} className="watchlist-drop-indicator" />);
+        }
+        return nodes;
+    };
+
     return (
         <section
             className={`watchlist-view color-scheme-${colorScheme}`}
@@ -657,26 +1145,30 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                 </div>
 
                 <div className="watchlist-toolbar">
-                    <button
-                        type="button"
-                        className="terminal-icon-btn watchlist-scheme-btn"
-                        data-testid="watchlist-scheme-btn"
-                        aria-label={colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}
-                        title={colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}
-                        onClick={handleToggleColorScheme}
-                    >
-                        <span>{colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}</span>
-                    </button>
-                    <button
-                        type="button"
-                        className={`terminal-icon-btn${sortMode !== 'default' ? ' active-sort' : ''}`}
-                        data-testid="watchlist-sort-btn"
-                        aria-label={sortTitle}
-                        title={sortTitle}
-                        onClick={handleCycleSort}
-                    >
-                        <ArrowUpDown size={15} />
-                    </button>
+                    {!isOrganizing && (
+                        <>
+                            <button
+                                type="button"
+                                className="terminal-icon-btn watchlist-scheme-btn"
+                                data-testid="watchlist-scheme-btn"
+                                aria-label={colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}
+                                title={colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}
+                                onClick={handleToggleColorScheme}
+                            >
+                                <span>{colorScheme === 'tw' ? t.watchlistSchemeTw : t.watchlistSchemeIntl}</span>
+                            </button>
+                            <button
+                                type="button"
+                                className={`terminal-icon-btn${sortMode !== 'default' ? ' active-sort' : ''}`}
+                                data-testid="watchlist-sort-btn"
+                                aria-label={sortTitle}
+                                title={sortTitle}
+                                onClick={handleCycleSort}
+                            >
+                                <ArrowUpDown size={15} />
+                            </button>
+                        </>
+                    )}
                     <button
                         type="button"
                         className="terminal-icon-btn"
@@ -687,147 +1179,278 @@ export const WatchlistView: FC<WatchlistViewProps> = ({
                     >
                         <Search size={16} />
                     </button>
+                    {!isOrganizing && (
+                        <button
+                            type="button"
+                            className="terminal-icon-btn"
+                            data-testid="watchlist-refresh-btn"
+                            aria-label={t.refreshPrices}
+                            title={t.refreshPrices}
+                            disabled={isRefreshing}
+                            onClick={() => void refreshSnapshots(allSymbols, true)}
+                        >
+                            <RefreshCw size={15} className={isRefreshing ? 'spin' : ''} />
+                        </button>
+                    )}
                     <button
                         type="button"
-                        className="terminal-icon-btn"
-                        data-testid="watchlist-refresh-btn"
-                        aria-label={t.refreshPrices}
-                        title={t.refreshPrices}
-                        disabled={isRefreshing}
-                        onClick={() => void refreshSnapshots(allSymbols, true)}
+                        className={isOrganizing ? 'watchlist-organize-done-btn' : 'terminal-icon-btn'}
+                        data-testid="watchlist-organize-btn"
+                        aria-label={isOrganizing ? t.watchlistOrganizeDone : t.watchlistOrganize}
+                        title={isOrganizing ? t.watchlistOrganizeDone : t.watchlistOrganize}
+                        aria-pressed={isOrganizing}
+                        onClick={handleToggleOrganize}
                     >
-                        <RefreshCw size={15} className={isRefreshing ? 'spin' : ''} />
+                        {isOrganizing ? (
+                            <>
+                                <Check size={14} />
+                                <span>{t.watchlistOrganizeDone}</span>
+                            </>
+                        ) : (
+                            <FolderKanban size={15} />
+                        )}
                     </button>
                 </div>
             </header>
 
-            <div className="watchlist-filters" role="tablist" aria-label={t.watchlistTitle}>
-                {filterTabs.map((tab) => (
-                    <button
-                        key={tab.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={filter === tab.key}
-                        data-testid={`watchlist-filter-${tab.key}`}
-                        className={`watchlist-filter-chip${filter === tab.key ? ' active' : ''}`}
-                        onClick={() => setFilter(tab.key)}
-                    >
-                        {tab.label}
-                    </button>
-                ))}
-            </div>
-
-            {visibleEntries.length === 0 ? (
-                <div className="watchlist-empty" data-testid="watchlist-empty">
-                    <p>{t.watchlistEmpty}</p>
-                    <button
-                        type="button"
-                        className="watchlist-empty-add-btn"
-                        onClick={() => setIsSearchOpen(true)}
-                    >
-                        <Plus size={15} />
-                        <span>{t.watchlistAddPrompt}</span>
-                    </button>
+            {isOrganizing ? (
+                <div className="watchlist-organize-bar" data-testid="watchlist-organize-bar">
+                    {isAddingGroup ? (
+                        <form className="watchlist-new-group-form" onSubmit={handleCreateGroupSubmit}>
+                            <input
+                                type="text"
+                                autoFocus
+                                className="watchlist-group-input"
+                                data-testid="watchlist-new-group-input"
+                                value={newGroupName}
+                                onChange={(e) => setNewGroupName(e.target.value)}
+                                placeholder={t.watchlistNewGroupPlaceholder}
+                            />
+                            <button
+                                type="submit"
+                                className="watchlist-group-submit-btn"
+                                data-testid="watchlist-confirm-group-btn"
+                                disabled={!newGroupName.trim()}
+                            >
+                                {t.watchlistCreateGroup}
+                            </button>
+                            <button
+                                type="button"
+                                className="watchlist-section-action-btn"
+                                aria-label={t.cancel}
+                                onClick={() => {
+                                    setIsAddingGroup(false);
+                                    setNewGroupName('');
+                                }}
+                            >
+                                <X size={15} />
+                            </button>
+                        </form>
+                    ) : (
+                        <>
+                            <span className="watchlist-organize-hint">{t.watchlistOrganizeHint}</span>
+                            <button
+                                type="button"
+                                className="watchlist-add-group-btn"
+                                data-testid="watchlist-add-group-btn"
+                                onClick={() => setIsAddingGroup(true)}
+                            >
+                                <Plus size={14} />
+                                <span>{t.watchlistAddGroup}</span>
+                            </button>
+                        </>
+                    )}
                 </div>
             ) : (
-                <div className="watchlist-list" data-testid="watchlist-list">
-                    {visibleEntries.map((entry) => {
-                        const quote = quotes[entry.symbol];
-                        const flash = flashMap[entry.symbol];
-                        const change = quote?.change;
-                        const changePercent = quote?.changePercent;
-                        const dirClass = typeof changePercent !== 'number' || !Number.isFinite(changePercent) || changePercent === 0
-                            ? 'neutral'
-                            : changePercent > 0
-                                ? 'up'
-                                : 'down';
-                        const deltaText = formatSignedDelta(change, changePercent, quote?.price);
-                        const ext = entry.market === 'US' ? quote?.extendedHours : null;
-                        const extDirClass = !ext || ext.change === 0
-                            ? 'neutral'
-                            : ext.change > 0
-                                ? 'up'
-                                : 'down';
-
-                        return (
-                            <button
-                                key={entry.symbol}
-                                type="button"
-                                className="watchlist-row"
-                                data-testid={`watchlist-row-${entry.symbol}`}
-                                onClick={() => onSelectSymbol(entry.symbol)}
-                            >
-                                <div className="watchlist-row-left">
-                                    <div className="watchlist-avatar">
-                                        <AssetLogo
-                                            symbol={entry.symbol}
-                                            market={entry.market}
-                                            className="watchlist-logo-container"
-                                            fallbackIcon={(
-                                                <span
-                                                    className="watchlist-monogram"
-                                                    style={{ backgroundColor: MONOGRAM_COLORS[entry.market] }}
-                                                >
-                                                    {getMonogramText(entry.symbol)}
-                                                </span>
-                                            )}
-                                        />
-                                    </div>
-                                    <div className="watchlist-identity">
-                                        <div className="watchlist-symbol-line">
-                                            <strong className="watchlist-symbol">{entry.displaySymbol}</strong>
-                                            {entry.isHolding && (
-                                                <span
-                                                    className="watchlist-holding-dot"
-                                                    title={t.watchlistHoldingDot}
-                                                    aria-label={t.watchlistHoldingDot}
-                                                />
-                                            )}
-                                        </div>
-                                        <span className="watchlist-name">{entry.name}</span>
-                                    </div>
-                                </div>
-
-                                <div className="watchlist-row-right">
-                                    <span
-                                        className={`watchlist-price${flash ? ` flash-${flash}` : ''}`}
-                                        data-testid={`watchlist-price-${entry.symbol}`}
-                                    >
-                                        {quote ? formatPrice(quote.price) : '—'}
-                                    </span>
-                                    {deltaText && (
-                                        <span
-                                            className={`watchlist-delta ${dirClass}`}
-                                            data-testid={`watchlist-delta-${entry.symbol}`}
-                                        >
-                                            {deltaText}
-                                        </span>
-                                    )}
-                                    {ext && (
-                                        <span
-                                            className={`watchlist-ext-line ${extDirClass}`}
-                                            data-testid={`watchlist-ext-${entry.symbol}`}
-                                        >
-                                            {ext.session === 'pre'
-                                                ? <Sun size={11} className="ext-session-icon pre" />
-                                                : ext.session === 'overnight'
-                                                    ? <Moon size={11} className="ext-session-icon overnight" fill="currentColor" />
-                                                    : <Moon size={11} className="ext-session-icon post" />}
-                                            <span className="watchlist-ext-price">{formatPrice(ext.price)}</span>
-                                            {Number.isFinite(ext.change) && Number.isFinite(ext.changePercent) && (
-                                                <span>
-                                                    {ext.change > 0 ? '+' : ext.change < 0 ? '−' : ''}
-                                                    {formatDiffValue(ext.change, ext.price)} ({ext.changePercent >= 0 ? '+' : ''}
-                                                    {ext.changePercent.toFixed(2)}%)
-                                                </span>
-                                            )}
-                                        </span>
-                                    )}
-                                </div>
-                            </button>
-                        );
-                    })}
+                <div className="watchlist-filters" role="tablist" aria-label={t.watchlistTitle}>
+                    {filterTabs.map((tab) => (
+                        <button
+                            key={tab.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={filter === tab.key}
+                            data-testid={`watchlist-filter-${tab.key}`}
+                            className={`watchlist-filter-chip${filter === tab.key ? ' active' : ''}`}
+                            onClick={() => setFilter(tab.key)}
+                        >
+                            {tab.label}
+                        </button>
+                    ))}
                 </div>
+            )}
+
+            <div ref={listContainerRef}>
+                {(!hasCustomGroups && totalVisibleEntries === 0) || (hasCustomGroups && visibleSections.length === 0) ? (
+                    <div className="watchlist-empty" data-testid="watchlist-empty">
+                        <p>{t.watchlistEmpty}</p>
+                        <button
+                            type="button"
+                            className="watchlist-empty-add-btn"
+                            onClick={() => setIsSearchOpen(true)}
+                        >
+                            <Plus size={15} />
+                            <span>{t.watchlistAddPrompt}</span>
+                        </button>
+                    </div>
+                ) : hasCustomGroups ? (
+                    <div className="watchlist-sections" data-testid="watchlist-sections">
+                        {visibleSections.map((section) => {
+                            const sectionKey = section.id ?? 'ungrouped';
+                            const groupIndex = section.id ? layout.groups.findIndex((g) => g.id === section.id) : -1;
+                            const isEditingThis = section.id !== null && editingGroupId === section.id;
+                            const showBody = !section.collapsed || (isOrganizing && dragState !== null);
+                            return (
+                                <div
+                                    key={sectionKey}
+                                    className="watchlist-section"
+                                    data-drop-section="true"
+                                    data-drop-group-id={section.id ?? UNGROUPED_DROP_ID}
+                                    data-testid={`watchlist-section-${sectionKey}`}
+                                >
+                                    <div
+                                        className="watchlist-section-header"
+                                        data-testid={`watchlist-section-header-${sectionKey}`}
+                                    >
+                                        {isEditingThis && section.id ? (
+                                            <form
+                                                className="watchlist-rename-group-form"
+                                                onSubmit={(e) => handleRenameGroupSubmit(e, section.id!)}
+                                            >
+                                                <input
+                                                    type="text"
+                                                    autoFocus
+                                                    className="watchlist-group-input compact"
+                                                    data-testid="watchlist-rename-group-input"
+                                                    value={editingGroupTitle}
+                                                    onChange={(e) => setEditingGroupTitle(e.target.value)}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Escape') {
+                                                            setEditingGroupId(null);
+                                                            setEditingGroupTitle('');
+                                                        }
+                                                    }}
+                                                />
+                                                <button
+                                                    type="submit"
+                                                    className="watchlist-section-action-btn primary"
+                                                    aria-label={t.watchlistOrganizeDone}
+                                                >
+                                                    <Check size={14} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="watchlist-section-action-btn"
+                                                    aria-label={t.cancel}
+                                                    onClick={() => {
+                                                        setEditingGroupId(null);
+                                                        setEditingGroupTitle('');
+                                                    }}
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </form>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className="watchlist-section-toggle"
+                                                data-testid={`watchlist-section-toggle-${sectionKey}`}
+                                                aria-expanded={!section.collapsed}
+                                                onClick={() => updateLayout((prev) => toggleGroupCollapsed(prev, section.id))}
+                                            >
+                                                {section.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                                <span className="watchlist-section-title">{section.title}</span>
+                                                <span className="watchlist-section-count">{section.entries.length}</span>
+                                            </button>
+                                        )}
+
+                                        {isOrganizing && section.isCustomGroup && section.id && !isEditingThis && (
+                                            <div className="watchlist-section-actions">
+                                                <button
+                                                    type="button"
+                                                    className="watchlist-section-action-btn"
+                                                    data-testid={`watchlist-group-up-${section.id}`}
+                                                    aria-label={t.watchlistMoveGroupUp}
+                                                    title={t.watchlistMoveGroupUp}
+                                                    disabled={groupIndex <= 0}
+                                                    onClick={() => updateLayout((prev) => reorderGroup(prev, section.id!, groupIndex - 1))}
+                                                >
+                                                    <ChevronUp size={14} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="watchlist-section-action-btn"
+                                                    data-testid={`watchlist-group-down-${section.id}`}
+                                                    aria-label={t.watchlistMoveGroupDown}
+                                                    title={t.watchlistMoveGroupDown}
+                                                    disabled={groupIndex === -1 || groupIndex >= layout.groups.length - 1}
+                                                    onClick={() => updateLayout((prev) => reorderGroup(prev, section.id!, groupIndex + 1))}
+                                                >
+                                                    <ChevronDown size={14} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="watchlist-section-action-btn"
+                                                    data-testid={`watchlist-group-rename-${section.id}`}
+                                                    aria-label={t.watchlistRenameGroup}
+                                                    title={t.watchlistRenameGroup}
+                                                    onClick={() => {
+                                                        setEditingGroupId(section.id!);
+                                                        setEditingGroupTitle(section.title);
+                                                    }}
+                                                >
+                                                    <Pencil size={13} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="watchlist-section-action-btn danger"
+                                                    data-testid={`watchlist-group-delete-${section.id}`}
+                                                    aria-label={t.watchlistDeleteGroup}
+                                                    title={t.watchlistDeleteGroup}
+                                                    onClick={() => updateLayout((prev) => deleteGroup(prev, section.id!))}
+                                                >
+                                                    <Trash2 size={13} />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {showBody && (
+                                        <div className="watchlist-list">
+                                            {renderSectionRows(section)}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div
+                        className="watchlist-list"
+                        data-testid="watchlist-list"
+                        data-drop-section="true"
+                        data-drop-group-id={UNGROUPED_DROP_ID}
+                    >
+                        {renderSectionRows(visibleSections[0])}
+                    </div>
+                )}
+            </div>
+
+            {dragState && typeof document !== 'undefined' && createPortal(
+                <div
+                    className="watchlist-drag-ghost"
+                    style={{
+                        top: `${Math.max(4, dragState.currentY - dragState.offsetY)}px`,
+                        left: `${dragState.rowLeft}px`,
+                        width: `${dragState.rowWidth}px`,
+                    }}
+                >
+                    <GripVertical size={16} />
+                    <div className="watchlist-drag-ghost-text">
+                        <strong>{dragState.displaySymbol}</strong>
+                        <span>{dragState.name}</span>
+                    </div>
+                </div>,
+                document.body,
             )}
 
             {isSearchOpen && typeof document !== 'undefined' && createPortal(

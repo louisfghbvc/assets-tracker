@@ -187,4 +187,91 @@ describe('WatchlistView', () => {
         fireEvent.click(screen.getByTestId('watchlist-remove-TSLA'));
         expect(terminalData.loadWatchlist().some((w) => w.symbol === 'TSLA')).toBe(false);
     });
+
+    it('creates, renames, collapses, drags across groups, and deletes groups without losing symbols', async () => {
+        vi.spyOn(terminalData, 'fetchWatchlistQuotes').mockResolvedValue({
+            NVDA: { symbol: 'NVDA', price: 128, previousClose: 125, change: 3, changePercent: 2.4, updatedAt: Date.now() },
+            '2330.TW': { symbol: '2330.TW', price: 2050, previousClose: 2010, change: 40, changePercent: 1.99, updatedAt: Date.now() },
+            TSLA: { symbol: 'TSLA', price: 365, previousClose: 349.17, change: 15.83, changePercent: 4.53, updatedAt: Date.now() },
+            '^TWII': { symbol: '^TWII', price: 23100, previousClose: 23000, change: 100, changePercent: 0.43, updatedAt: Date.now() },
+            'BTC-USD': { symbol: 'BTC-USD', price: 47000, previousClose: 48000, change: -1000, changePercent: -2.08, updatedAt: Date.now() },
+        });
+
+        render(<WatchlistView holdings={HOLDINGS} language="zh" onSelectSymbol={vi.fn()} />);
+        await waitFor(() => expect(screen.getByTestId('watchlist-delta-TSLA')).toBeInTheDocument());
+
+        // Enter organize mode and create group
+        fireEvent.click(screen.getByTestId('watchlist-organize-btn'));
+        expect(screen.getByTestId('watchlist-organize-bar')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('watchlist-add-group-btn'));
+        fireEvent.change(screen.getByTestId('watchlist-new-group-input'), { target: { value: 'AI 核心' } });
+        fireEvent.click(screen.getByTestId('watchlist-confirm-group-btn'));
+
+        const groupSection = Array.from(document.querySelectorAll('.watchlist-section')).find(
+            (el) => el.getAttribute('data-drop-group-id') !== '__ungrouped__',
+        ) as HTMLElement;
+        expect(groupSection).toBeDefined();
+        const groupId = groupSection.getAttribute('data-drop-group-id')!;
+        expect(groupSection).toHaveTextContent('AI 核心');
+
+        // Rename group
+        fireEvent.click(screen.getByTestId(`watchlist-group-rename-${groupId}`));
+        const renameInput = screen.getByTestId('watchlist-rename-group-input');
+        fireEvent.change(renameInput, { target: { value: 'AI 主力' } });
+        fireEvent.submit(renameInput.closest('form')!);
+        expect(screen.getByTestId(`watchlist-section-${groupId}`)).toHaveTextContent('AI 主力');
+
+        // Move NVDA into AI 主力 via select dropdown
+        fireEvent.change(screen.getByTestId('watchlist-move-group-NVDA'), { target: { value: groupId } });
+        expect(screen.getByTestId(`watchlist-section-${groupId}`).querySelector('[data-testid="watchlist-row-NVDA"]')).not.toBeNull();
+
+        // Drag TSLA into AI 主力 above NVDA using pointer events
+        const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            const dropGroupId = this.getAttribute('data-drop-group-id');
+            if (dropGroupId === groupId) {
+                return { top: 100, bottom: 240, left: 0, right: 360, width: 360, height: 140, x: 0, y: 100, toJSON: () => ({}) } as DOMRect;
+            }
+            if (dropGroupId === '__ungrouped__') {
+                return { top: 260, bottom: 500, left: 0, right: 360, width: 360, height: 240, x: 0, y: 260, toJSON: () => ({}) } as DOMRect;
+            }
+            const sym = this.getAttribute('data-drop-row-symbol');
+            if (sym === 'NVDA') {
+                return { top: 140, bottom: 200, left: 0, right: 360, width: 360, height: 60, x: 0, y: 140, toJSON: () => ({}) } as DOMRect;
+            }
+            if (sym === 'TSLA') {
+                return { top: 280, bottom: 340, left: 0, right: 360, width: 360, height: 60, x: 0, y: 280, toJSON: () => ({}) } as DOMRect;
+            }
+            return { top: 360, bottom: 420, left: 0, right: 360, width: 360, height: 60, x: 0, y: 360, toJSON: () => ({}) } as DOMRect;
+        });
+
+        try {
+            const tslaHandle = screen.getByTestId('watchlist-drag-handle-TSLA');
+            fireEvent.pointerDown(tslaHandle, { clientY: 310, pointerId: 1 });
+            fireEvent.pointerMove(window, { clientY: 130, pointerId: 1 });
+            fireEvent.pointerUp(window, { clientY: 130, pointerId: 1 });
+        } finally {
+            rectSpy.mockRestore();
+        }
+
+        const aiRows = Array.from(
+            screen.getByTestId(`watchlist-section-${groupId}`).querySelectorAll('.watchlist-row'),
+        ).map((el) => el.getAttribute('data-testid'));
+        expect(aiRows).toEqual(['watchlist-row-TSLA', 'watchlist-row-NVDA']);
+
+        // Collapse and expand AI 主力
+        fireEvent.click(screen.getByTestId(`watchlist-section-toggle-${groupId}`));
+        expect(screen.getByTestId(`watchlist-section-${groupId}`).querySelector('[data-testid="watchlist-row-NVDA"]')).toBeNull();
+        fireEvent.click(screen.getByTestId(`watchlist-section-toggle-${groupId}`));
+        expect(screen.getByTestId(`watchlist-section-${groupId}`).querySelector('[data-testid="watchlist-row-NVDA"]')).not.toBeNull();
+
+        // Delete AI 主力 -> symbols return safely to ungrouped list
+        fireEvent.click(screen.getByTestId(`watchlist-group-delete-${groupId}`));
+        expect(screen.getByTestId('watchlist-row-NVDA')).toBeInTheDocument();
+        expect(screen.getByTestId('watchlist-row-TSLA')).toBeInTheDocument();
+
+        const savedLayout = JSON.parse(localStorage.getItem('terminal_watchlist_layout_v1') || '{}');
+        expect(savedLayout.groups).toEqual([]);
+        expect(savedLayout.ungroupedOrder).toEqual(['TSLA', 'NVDA']);
+    });
 });
