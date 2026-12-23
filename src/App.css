@@ -8708,6 +8708,279 @@ input:focus,
   color: #8f5b10;
 }
 
+/* Issue #22: Cross-lot reconciliation styles */
+.reconciliation-meta-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.reconciliation-meta-row .form-group {
+  min-width: 0;
+}
+
+.reconciliation-meta-row select,
+.reconciliation-meta-row input {
+  width: 100%;
+  min-width: 0;
+}
+
+.reconciliation-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  margin: 12px 0 8px;
+  cursor: pointer;
+}
+
+.reconciliation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.reconciliation-help {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.reconciliation-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.reconciliation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+
+.reconciliation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reconciliation-actions .modal-cancel-btn {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.reconciliation-dca-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.reconciliation-dca-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+}
+
+.reconciliation-dca-header span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.reconciliation-lots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.reconciliation-lot {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 0.78rem;
+}
+
+.reconciliation-lot-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.35;
+}
+
+.reconciliation-lot-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.reconciliation-mixed-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.reconciliation-preview-btn {
+  width: 100%;
+}
+
+.reconciliation-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  text-align: left;
+}
+
+.reconciliation-summary-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.reconciliation-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.reconciliation-diff-title {
+  margin: 0 0 2px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.reconciliation-toggle input[type="checkbox"],
+.reconciliation-lot-check input[type="checkbox"],
+.reconciliation-mixed-confirm input[type="checkbox"] {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+}
+
+.reconciliation-diff-row,
+.sell-reconciliation-alloc-row {
+  display: grid;
+  grid-template-columns: 0.9fr 0.65fr 1.45fr;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  align-items: baseline;
+}
+
+.reconciliation-diff-row > span:last-child,
+.sell-reconciliation-alloc-row > span:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sell-history-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sell-reconciliation-details {
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.74rem;
+}
+
+.sell-reconciliation-details summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.sell-reconciliation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.sell-reconciliation-allocs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="light"] .reconciliation-panel {
+  border-color: rgba(38, 35, 31, 0.14);
+  background: rgba(38, 35, 31, 0.03);
+}
+
+:root[data-theme="light"] .reconciliation-dca-box {
+  border-color: rgba(37, 99, 235, 0.28);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+:root[data-theme="light"] .reconciliation-lot {
+  border-color: rgba(38, 35, 31, 0.12);
+  background: #faf7f0;
+}
+
+:root[data-theme="light"] .reconciliation-mixed-confirm {
+  border-color: rgba(179, 116, 27, 0.35);
+  background: rgba(179, 116, 27, 0.08);
+}
+
+:root[data-theme="light"] .reconciliation-diff-list,
+:root[data-theme="light"] .sell-reconciliation-allocs {
+  border-top-color: rgba(38, 35, 31, 0.12);
+}
+
+:root[data-theme="light"] .sell-reconciliation-details {
+  border-color: rgba(38, 35, 31, 0.14);
+  background: rgba(38, 35, 31, 0.035);
+  color: #26231f;
+}
+
+@media (max-width: 420px) {
+  .reconciliation-meta-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 
 
 

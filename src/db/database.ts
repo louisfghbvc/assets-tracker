@@ -1,5 +1,42 @@
 import Dexie, { type Table } from 'dexie';
 
+export type BuyKind = 'manual' | 'dca' | 'unknown';
+export type DcaAllocationMethod = 'pro-rata' | 'fifo';
+export type DcaCostBasisMode = 'proportional' | 'weighted-average';
+
+export interface ReconciliationAllocationRecord {
+    assetId: number;
+    recordId: string;
+    buyKind: BuyKind;
+    quantity: number;
+    originalQuantity: number;
+    originalCost: number;
+    newQuantity: number;
+    newCost: number;
+    originalPurchaseDate?: number;
+    originalPoolAsOfDate?: number;
+    originalAccountId?: string;
+    originalCurrency?: string;
+    accountId: string;
+    currency: string;
+    allocatedBasis: number;
+}
+
+export interface SellReconciliationMetadata {
+    reference: string;
+    mode: 'deduct' | 'record-only';
+    accountId: string;
+    currency: string;
+    dcaAllocationMethod?: DcaAllocationMethod;
+    dcaCostBasisMode?: DcaCostBasisMode;
+    mixedOrderConfirmed?: boolean;
+    tax?: number;
+    estimatedBasis?: number;
+    confirmedBasis: number;
+    remainingBasis?: number;
+    allocations: ReconciliationAllocationRecord[];
+}
+
 export interface Asset {
     id?: number;
     recordId: string;         // Unique ID for sync
@@ -13,6 +50,10 @@ export interface Asset {
     lastUpdated: number;      // Timestamp
     source: 'manual' | 'pionex' | 'bitopro';
     purchaseDate?: number;    // Unix ms timestamp of purchase
+    poolAsOfDate?: number;    // Legacy/optional numeric Unix ms timestamp for pooled lots
+    buyKind?: BuyKind;
+    accountId?: string;
+    currency?: string;
 }
 
 export interface SellRecord {
@@ -31,6 +72,7 @@ export interface SellRecord {
     realizedGain: number;                // (sellPrice - avgCostAtSale) × soldQuantity - (fees ?? 0)
     realizedGainTWD?: number;            // TW = undefined (use realizedGain); US/Crypto = realizedGain × exchangeRateAtSale
     fees?: number;
+    reconciliation?: SellReconciliationMetadata;
 }
 
 export interface ExchangeConfig {

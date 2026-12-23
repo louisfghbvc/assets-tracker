@@ -669,4 +669,53 @@ describe('Concurrent multi-exchange sync', () => {
         expect(vi.mocked(db.assets.where)).toHaveBeenCalledWith('source');
         expect(mockDelete).toHaveBeenCalledTimes(2); // bitopro and legacy BitoPro
     });
+
+    it('preserves buyKind, accountId, currency, and poolAsOfDate across exchange resync', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.test/proxy');
+        const existingLot = {
+            recordId: 'ex-1',
+            symbol: 'BTC-USD',
+            name: 'Bitcoin',
+            type: 'crypto',
+            market: 'Crypto',
+            quantity: 0.1,
+            cost: 50000,
+            currentPrice: 60000,
+            lastUpdated: 1,
+            source: 'bitopro',
+            purchaseDate: 1700000000000,
+            poolAsOfDate: 1710000000000,
+            buyKind: 'dca',
+            accountId: 'bitopro-main',
+            currency: 'USD',
+        };
+        vi.mocked(db.assets.where).mockReturnValue({
+            equals: vi.fn((src: string) => ({
+                toArray: vi.fn().mockResolvedValue(src === 'bitopro' ? [existingLot] : []),
+                delete: vi.fn().mockResolvedValue(1),
+            })),
+        } as any);
+        (globalThis.fetch as any).mockResolvedValue(
+            new Response(JSON.stringify({ data: [{ currency: 'BTC', amount: '0.25' }] }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            }),
+        );
+
+        await exchangeService.syncBalances({ id: 2, exchangeName: 'bitopro', apiKey: 'bk', apiSecret: 'bs' });
+        expect(vi.mocked(db.assets.bulkAdd)).toHaveBeenCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    symbol: 'BTC-USD',
+                    quantity: 0.25,
+                    cost: 50000,
+                    purchaseDate: 1700000000000,
+                    poolAsOfDate: 1710000000000,
+                    buyKind: 'dca',
+                    accountId: 'bitopro-main',
+                    currency: 'USD',
+                }),
+            ]),
+        );
+    });
 });

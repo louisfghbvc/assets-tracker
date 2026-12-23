@@ -603,15 +603,22 @@ function App() {
     performUpload();
   };
 
-  const performUpload = async (tokenOverride?: string) => {
+  const performUpload = async (tokenOverride?: string, forceOverwrite = false) => {
     const token = tokenOverride || accessToken;
     if (!token) return;
 
     setSyncStatus(t('backingUp'));
-    const result = await syncService.upload(token);
+    let result = await syncService.upload(token, { forceOverwrite });
+    if (!result.success && result.code === 'SYNC_CONFLICT' && !forceOverwrite) {
+      if (window.confirm(t('syncConflictOverwriteConfirm'))) {
+        result = await syncService.upload(token, { forceOverwrite: true });
+      }
+    }
+    let timeoutMs = 3000;
     if (result.success) {
       setSyncStatus(`${t('backupSuccess')} (${result.count} ${t('assets')})`);
     } else {
+      timeoutMs = 6000;
       if (result.error === "UNAUTHORIZED") {
         handleLogout();
         setSyncStatus(t('sessionExpired'));
@@ -619,7 +626,7 @@ function App() {
         setSyncStatus(`${t('backupFailed')}: ${result.error}`);
       }
     }
-    setTimeout(() => setSyncStatus(""), 3000);
+    setTimeout(() => setSyncStatus(""), timeoutMs);
   };
 
   const handleCloudDownload = async () => {
@@ -629,16 +636,23 @@ function App() {
     }
   };
 
-  const performDownload = async (tokenOverride?: string, suppressLogout = false) => {
+  const performDownload = async (tokenOverride?: string, suppressLogout = false, allowDiscardLocalReconciliation = false) => {
     const token = tokenOverride || accessToken;
     if (!token) return;
 
     setSyncStatus(t('restoring'));
-    const result = await syncService.download(token);
+    let result = await syncService.download(token, { allowDiscardLocalReconciliation });
+    if (!result.success && result.code === 'LOCAL_RECONCILIATION_PENDING' && !allowDiscardLocalReconciliation) {
+      if (window.confirm(t('syncDownloadDiscardConfirm'))) {
+        result = await syncService.download(token, { allowDiscardLocalReconciliation: true });
+      }
+    }
+    let timeoutMs = 3000;
     if (result.success) {
       setSyncStatus(`${t('restoreSuccess')} (${result.count} ${t('assets')})`);
       await handleRefresh();
     } else {
+      timeoutMs = 6000;
       if (result.error === "UNAUTHORIZED") {
         if (!suppressLogout) {
           handleLogout();
@@ -651,7 +665,7 @@ function App() {
         setSyncStatus(`${t('restoreFailed')}: ${result.error}`);
       }
     }
-    setTimeout(() => setSyncStatus(""), 3000);
+    setTimeout(() => setSyncStatus(""), timeoutMs);
   };
 
   const handleLogout = () => {
@@ -2229,12 +2243,41 @@ function App() {
                                 <p className="sell-history-empty">{t('noSellHistory')}</p>
                               ) : (
                                 symbolSells.sort((a, b) => b.sellDate - a.sellDate).map(sr => (
-                                  <div key={sr.id ?? sr.recordId} className="sell-history-item">
-                                    <span className="sell-history-date">{new Date(sr.sellDate).toLocaleDateString()}</span>
-                                    <span className="sell-history-detail">{t('soldAction')} {sr.soldQuantity} {t('shares')} @ ${sr.sellPrice}</span>
-                                    <span className={`sell-history-gain ${sr.realizedGain >= 0 ? 'positive' : 'negative'}`}>
-                                      → {t('realized')} {sr.realizedGain >= 0 ? '+' : ''}{(sr.realizedGainTWD ?? sr.realizedGain).toLocaleString(undefined, { maximumFractionDigits: 0 })} {sr.market === 'TW' ? 'TWD' : 'TWD≈'}
-                                    </span>
+                                  <div key={sr.id ?? sr.recordId} className="sell-history-entry">
+                                    <div className="sell-history-item">
+                                      <span className="sell-history-date">{new Date(sr.sellDate).toLocaleDateString()}</span>
+                                      <span className="sell-history-detail">{t('soldAction')} {sr.soldQuantity} {t('shares')} @ ${sr.sellPrice}</span>
+                                      <span className={`sell-history-gain ${sr.realizedGain >= 0 ? 'positive' : 'negative'}`}>
+                                        → {t('realized')} {sr.realizedGain >= 0 ? '+' : ''}{(sr.realizedGainTWD ?? sr.realizedGain).toLocaleString(undefined, { maximumFractionDigits: 0 })} {sr.market === 'TW' ? 'TWD' : 'TWD≈'}
+                                      </span>
+                                    </div>
+                                    {sr.reconciliation && (
+                                      <details className="sell-reconciliation-details" onClick={(e) => e.stopPropagation()}>
+                                        <summary>
+                                          {t('reconciliationDetailsToggle').replace('{n}', String(sr.reconciliation.allocations.length))}
+                                        </summary>
+                                        <div className="sell-reconciliation-meta">
+                                          <span>#{sr.reconciliation.reference}</span>
+                                          <span>{sr.reconciliation.mode === 'deduct' ? t('reconciliationDeduct') : t('reconciliationRecordOnly')}</span>
+                                          <span>{t('reconciliationSaleBasis')}: {sr.reconciliation.confirmedBasis.toLocaleString()}</span>
+                                          {sr.reconciliation.estimatedBasis !== undefined && (
+                                            <span>{t('reconciliationEstimatedBasis')}: {sr.reconciliation.estimatedBasis.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                                          )}
+                                          {sr.reconciliation.tax ? (
+                                            <span>{t('reconciliationTax')}: {sr.reconciliation.tax.toLocaleString()}</span>
+                                          ) : null}
+                                        </div>
+                                        <div className="sell-reconciliation-allocs">
+                                          {sr.reconciliation.allocations.map((alloc) => (
+                                            <div key={alloc.assetId} className="sell-reconciliation-alloc-row">
+                                              <span>{(alloc.originalPurchaseDate ?? alloc.originalPoolAsOfDate) ? new Date(alloc.originalPurchaseDate ?? alloc.originalPoolAsOfDate!).toLocaleDateString() : t('reconciliationUnknownDate')}</span>
+                                              <span>{alloc.originalQuantity} → {alloc.newQuantity <= 1e-8 ? t('reconciliationDeletedTag') : alloc.newQuantity}</span>
+                                              <span>{alloc.originalCost.toLocaleString(undefined, { maximumFractionDigits: 2 })} → {alloc.newQuantity <= 1e-8 ? '—' : alloc.newCost.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </details>
+                                    )}
                                   </div>
                                 ))
                               )}
@@ -2283,12 +2326,41 @@ function App() {
                             <div className="asset-details-expanded animate-slide-down">
                               <div className="sell-history-section">
                                 {records.map(sr => (
-                                  <div key={sr.id ?? sr.recordId} className="sell-history-item">
-                                    <span className="sell-history-date">{new Date(sr.sellDate).toLocaleDateString()}</span>
-                                    <span className="sell-history-detail">{t('soldAction')} {sr.soldQuantity} {t('shares')} @ ${sr.sellPrice}</span>
-                                    <span className={`sell-history-gain ${sr.realizedGain >= 0 ? 'positive' : 'negative'}`}>
-                                      → {t('realized')} {sr.realizedGain >= 0 ? '+' : ''}{(sr.realizedGainTWD ?? sr.realizedGain).toLocaleString(undefined, { maximumFractionDigits: 0 })} TWD
-                                    </span>
+                                  <div key={sr.id ?? sr.recordId} className="sell-history-entry">
+                                    <div className="sell-history-item">
+                                      <span className="sell-history-date">{new Date(sr.sellDate).toLocaleDateString()}</span>
+                                      <span className="sell-history-detail">{t('soldAction')} {sr.soldQuantity} {t('shares')} @ ${sr.sellPrice}</span>
+                                      <span className={`sell-history-gain ${sr.realizedGain >= 0 ? 'positive' : 'negative'}`}>
+                                        → {t('realized')} {sr.realizedGain >= 0 ? '+' : ''}{(sr.realizedGainTWD ?? sr.realizedGain).toLocaleString(undefined, { maximumFractionDigits: 0 })} TWD
+                                      </span>
+                                    </div>
+                                    {sr.reconciliation && (
+                                      <details className="sell-reconciliation-details" onClick={(e) => e.stopPropagation()}>
+                                        <summary>
+                                          {t('reconciliationDetailsToggle').replace('{n}', String(sr.reconciliation.allocations.length))}
+                                        </summary>
+                                        <div className="sell-reconciliation-meta">
+                                          <span>#{sr.reconciliation.reference}</span>
+                                          <span>{sr.reconciliation.mode === 'deduct' ? t('reconciliationDeduct') : t('reconciliationRecordOnly')}</span>
+                                          <span>{t('reconciliationSaleBasis')}: {sr.reconciliation.confirmedBasis.toLocaleString()}</span>
+                                          {sr.reconciliation.estimatedBasis !== undefined && (
+                                            <span>{t('reconciliationEstimatedBasis')}: {sr.reconciliation.estimatedBasis.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                                          )}
+                                          {sr.reconciliation.tax ? (
+                                            <span>{t('reconciliationTax')}: {sr.reconciliation.tax.toLocaleString()}</span>
+                                          ) : null}
+                                        </div>
+                                        <div className="sell-reconciliation-allocs">
+                                          {sr.reconciliation.allocations.map((alloc) => (
+                                            <div key={alloc.assetId} className="sell-reconciliation-alloc-row">
+                                              <span>{(alloc.originalPurchaseDate ?? alloc.originalPoolAsOfDate) ? new Date(alloc.originalPurchaseDate ?? alloc.originalPoolAsOfDate!).toLocaleDateString() : t('reconciliationUnknownDate')}</span>
+                                              <span>{alloc.originalQuantity} → {alloc.newQuantity <= 1e-8 ? t('reconciliationDeletedTag') : alloc.newQuantity}</span>
+                                              <span>{alloc.originalCost.toLocaleString(undefined, { maximumFractionDigits: 2 })} → {alloc.newQuantity <= 1e-8 ? '—' : alloc.newCost.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </details>
+                                    )}
                                   </div>
                                 ))}
                               </div>

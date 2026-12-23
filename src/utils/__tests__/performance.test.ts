@@ -337,4 +337,12 @@ describe('groupedAssetReturns', () => {
         expect(result[0].annReturn).not.toBeNull();
         expect(result[0].annReturn!).toBeCloseTo(1.0, 2);
     });
+
+    it('falls back to poolAsOfDate when purchaseDate is undefined', () => {
+        const pooled = makeAsset({ id: 1, purchaseDate: undefined, poolAsOfDate: daysAgo(365), cost: 100, currentPrice: 200, quantity: 10 });
+        expect(portfolioAnnualizedReturn([pooled], 32).value).toBeCloseTo(1.0, 4);
+        expect(portfolioHoldingDays([pooled])).toBe(365);
+        expect(portfolioStartDate([pooled])).toBe(daysAgo(365));
+        expect(groupedAssetReturns([pooled], 32)[0].annReturn).toBeCloseTo(1.0, 4);
+    });
 });

@@ -103,4 +103,24 @@ describe('EditAssetModal', () => {
             );
         });
     });
+
+    it('preserves poolAsOfDate and updates buyKind, accountId, and currency', async () => {
+        const assetWithMeta = { ...mockAsset, poolAsOfDate: 1710000000000, buyKind: 'dca' as const, accountId: 'acct-1', currency: 'USD' };
+        render(
+            <EditAssetModal isOpen={true} onClose={mockOnClose} asset={assetWithMeta} t={mockT as any} />
+        );
+        fireEvent.change(screen.getByDisplayValue('acct-1'), { target: { value: 'acct-2' } });
+        fireEvent.submit(screen.getByRole('button', { name: /saveChanges/i }));
+        await vi.waitFor(() => {
+            expect(vi.mocked(db.assets.update)).toHaveBeenCalledWith(
+                1,
+                expect.objectContaining({
+                    poolAsOfDate: 1710000000000,
+                    buyKind: 'dca',
+                    accountId: 'acct-2',
+                    currency: 'USD',
+                })
+            );
+        });
+    });
 });

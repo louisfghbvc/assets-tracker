@@ -14,12 +14,154 @@ export interface GoogleSheetAsset {
     lastUpdated: string;
 }
 
+export const MANAGED_SHEET_WIDTHS: Record<string, number> = {
+    [SHEET_NAME]: 15,
+    [CONFIG_SHEET_NAME]: 4,
+    [HISTORY_SHEET_NAME]: 4,
+    [SELL_RECORDS_SHEET_NAME]: 17,
+};
+
+const NUMERIC_TEXT_RE = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+function deepEqualTolerant(a: unknown, b: unknown): boolean {
+    if (typeof a === 'number' && typeof b === 'number') {
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return Object.is(a, b);
+        return Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-9);
+    }
+    if (a === b) return true;
+    if (Array.isArray(a) && Array.isArray(b)) {
+        if (a.length !== b.length) return false;
+        return a.every((item, idx) => deepEqualTolerant(item, b[idx]));
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+        const oa = a as Record<string, unknown>;
+        const ob = b as Record<string, unknown>;
+        const keys = new Set([...Object.keys(oa), ...Object.keys(ob)]);
+        for (const key of keys) {
+            if (oa[key] === undefined && ob[key] === undefined) continue;
+            if (!deepEqualTolerant(oa[key], ob[key])) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+export function cellsEqualTolerant(a: unknown, b: unknown, isJsonColumn = false): boolean {
+    const emptyA = a === '' || a === null || a === undefined;
+    const emptyB = b === '' || b === null || b === undefined;
+    if (emptyA && emptyB) return true;
+    if (emptyA || emptyB) return false;
+
+    if (isJsonColumn) {
+        const sa = String(a).trim();
+        const sb = String(b).trim();
+        if (sa === sb) return true;
+        try {
+            return deepEqualTolerant(JSON.parse(sa), JSON.parse(sb));
+        } catch {
+            return false;
+        }
+    }
+
+    const sa = typeof a === 'number' ? null : String(a).trim();
+    const sb = typeof b === 'number' ? null : String(b).trim();
+    const numA = typeof a === 'number' ? a : (sa !== null && NUMERIC_TEXT_RE.test(sa) ? Number(sa) : NaN);
+    const numB = typeof b === 'number' ? b : (sb !== null && NUMERIC_TEXT_RE.test(sb) ? Number(sb) : NaN);
+    if (Number.isFinite(numA) && Number.isFinite(numB)) {
+        return Math.abs(numA - numB) <= Math.max(1e-6, Math.abs(numB) * 1e-9);
+    }
+
+    return String(a) === String(b);
+}
+
+export function snapshotsEqualManaged(
+    remote: Record<string, any[][]>,
+    expected: Record<string, any[][]>,
+): boolean {
+    return Object.entries(expected).every(([name, rows]) => {
+        const width = MANAGED_SHEET_WIDTHS[name];
+        if (!width) return true;
+        const actual = (remote[name] || []).map(row => Array.from({ length: width }, (_, i) => row[i] ?? ''));
+        const wanted = rows.map(row => Array.from({ length: width }, (_, i) => row[i] ?? ''));
+        while (actual.length > wanted.length && actual[actual.length - 1]?.every((v: any) => v === '' || v === null || v === undefined)) {
+            actual.pop();
+        }
+        if (actual.length !== wanted.length) return false;
+        for (let r = 0; r < wanted.length; r++) {
+            for (let c = 0; c < width; c++) {
+                const isJsonCol = name === SELL_RECORDS_SHEET_NAME && r > 0 && c === 16;
+                if (!cellsEqualTolerant(actual[r][c], wanted[r][c], isJsonCol)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+}
+
 export const googleSheetsService = {
+    async getSyncSnapshot(accessToken: string, spreadsheetId: string) {
+        const titles = await this.getExistingSheetTitles(accessToken, spreadsheetId);
+        const names = [SHEET_NAME, CONFIG_SHEET_NAME, HISTORY_SHEET_NAME, SELL_RECORDS_SHEET_NAME];
+        const values = await Promise.all(names.map(name =>
+            this.fetchSheetValues(accessToken, spreadsheetId, name, titles)
+        ));
+        return Object.fromEntries(names.map((name, index) => [name, values[index]]));
+    },
+
+    async writeSyncSnapshot(
+        accessToken: string,
+        spreadsheetId: string,
+        snapshot: Record<string, any[][]>,
+        previous?: Record<string, any[][]>,
+    ) {
+        const titles = await this.ensureSheetsExist(accessToken, spreadsheetId,
+            [SHEET_NAME, CONFIG_SHEET_NAME, HISTORY_SHEET_NAME, SELL_RECORDS_SHEET_NAME]);
+        if (previous) {
+            const current = await this.getSyncSnapshot(accessToken, spreadsheetId);
+            if (!snapshotsEqualManaged(current, previous)) {
+                throw new Error('SYNC_CONFLICT: 雲端資料在寫入前發生變更');
+            }
+        }
+        const requests = Object.entries(snapshot).map(([name, rows]) => {
+            const width = MANAGED_SHEET_WIDTHS[name];
+            const rowCount = Math.max(1, rows.length, previous?.[name]?.length || 0);
+            const values = Array.from({ length: rowCount }, (_, rowIndex) =>
+                Array.from({ length: width }, (_, colIndex) => rows[rowIndex]?.[colIndex] ?? '')
+            );
+            return {
+                range: `'${name}'!A1:${this.columnName(width)}${rowCount}`,
+                majorDimension: 'ROWS',
+                values,
+            };
+        });
+        if (!titles.size) throw new Error('Unable to prepare sync sheets');
+        const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ valueInputOption: 'RAW', data: requests }),
+        });
+        if (response.status === 401) throw new Error('UNAUTHORIZED');
+        if (!response.ok) throw new Error('Cloud sync write failed');
+        return response.json();
+    },
+
+    columnName(column: number) {
+        let result = '';
+        while (column > 0) {
+            column--;
+            result = String.fromCharCode(65 + column % 26) + result;
+            column = Math.floor(column / 26);
+        }
+        return result;
+    },
+
     async getExistingSheetTitles(accessToken: string, spreadsheetId: string): Promise<Set<string>> {
         const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(title))`, {
             headers: { Authorization: `Bearer ${accessToken}` }
         });
         if (metaRes.status === 401) throw new Error("UNAUTHORIZED");
+        if (!metaRes.ok) throw new Error('Unable to read cloud sheet metadata');
         const metaData = await metaRes.json();
         const titles = new Set<string>();
         for (const s of metaData.sheets || []) {
@@ -53,7 +195,7 @@ export const googleSheetsService = {
             if (!titles.has(sheetName)) return [];
 
             const response = await fetch(
-                `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${sheetName}!A1:Z2000`,
+                `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${sheetName}!A1:Z10000?valueRenderOption=UNFORMATTED_VALUE`,
                 {
                     headers: { Authorization: `Bearer ${accessToken}` },
                 }
@@ -64,6 +206,7 @@ export const googleSheetsService = {
             }
 
             const data = await response.json();
+            if (!response.ok) throw new Error(`Unable to read cloud sheet ${sheetName}`);
             // console.log(`[Sync] Fetched ${data.values?.length || 0} rows from sheet: "${sheetName}" in Spreadsheet: https://docs.google.com/spreadsheets/d/${spreadsheetId}`); // Removed specific log
             return data.values || [];
         } catch (e) {

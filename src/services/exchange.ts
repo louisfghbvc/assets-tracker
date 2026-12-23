@@ -262,6 +262,10 @@ export const exchangeService = {
                 const costMap = new Map<string, number>();
                 const purchaseDateMap = new Map<string, number | undefined>();
                 const currentPriceMap = new Map<string, number | undefined>();
+                const buyKindMap = new Map<string, Asset['buyKind']>();
+                const accountIdMap = new Map<string, string | undefined>();
+                const currencyMap = new Map<string, string | undefined>();
+                const poolAsOfDateMap = new Map<string, number | undefined>();
 
                 for (const a of existingAssets) {
                     const upperSymbol = a.symbol.toUpperCase();
@@ -274,9 +278,21 @@ export const exchangeService = {
                     if (!currentPriceMap.has(upperSymbol) || (a.currentPrice !== undefined && a.currentPrice > 0)) {
                         currentPriceMap.set(upperSymbol, a.currentPrice);
                     }
+                    if (!buyKindMap.has(upperSymbol) || (a.buyKind !== undefined && a.buyKind !== 'unknown')) {
+                        buyKindMap.set(upperSymbol, a.buyKind);
+                    }
+                    if (!accountIdMap.has(upperSymbol) || a.accountId !== undefined) {
+                        accountIdMap.set(upperSymbol, a.accountId);
+                    }
+                    if (!currencyMap.has(upperSymbol) || a.currency !== undefined) {
+                        currencyMap.set(upperSymbol, a.currency);
+                    }
+                    if (!poolAsOfDateMap.has(upperSymbol) || a.poolAsOfDate !== undefined) {
+                        poolAsOfDateMap.set(upperSymbol, a.poolAsOfDate);
+                    }
                 }
 
-                // Restore existing costs, purchase dates, and current prices
+                // Restore existing costs, dates, prices, and reconciliation metadata
                 for (const asset of assetsToUpdate) {
                     const upperSymbol = asset.symbol.toUpperCase();
                     if (costMap.has(upperSymbol)) {
@@ -289,6 +305,22 @@ export const exchangeService = {
                     const savedPrice = currentPriceMap.get(upperSymbol);
                     if (savedPrice !== undefined) {
                         asset.currentPrice = savedPrice;
+                    }
+                    const savedBuyKind = buyKindMap.get(upperSymbol);
+                    if (savedBuyKind !== undefined) {
+                        asset.buyKind = savedBuyKind;
+                    }
+                    const savedAccountId = accountIdMap.get(upperSymbol);
+                    if (savedAccountId !== undefined) {
+                        asset.accountId = savedAccountId;
+                    }
+                    const savedCurrency = currencyMap.get(upperSymbol);
+                    if (savedCurrency !== undefined) {
+                        asset.currency = savedCurrency;
+                    }
+                    const savedPoolAsOfDate = poolAsOfDateMap.get(upperSymbol);
+                    if (savedPoolAsOfDate !== undefined) {
+                        asset.poolAsOfDate = savedPoolAsOfDate;
                     }
                 }
 

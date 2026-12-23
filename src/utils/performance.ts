@@ -1,5 +1,10 @@
 import type { Asset } from '../db/database';
 
+const effectivePurchaseDate = (a: Asset): number | undefined => {
+    const candidate = a.purchaseDate ?? a.poolAsOfDate;
+    return typeof candidate === 'number' && candidate > 0 ? candidate : undefined;
+};
+
 export function annualizedReturn(
     cost: number,
     currentPrice: number,
@@ -24,11 +29,12 @@ export function portfolioAnnualizedReturn(
     let excludedCount = 0;
 
     for (const a of assets) {
-        if (!a.purchaseDate || !a.currentPrice || !a.cost) {
+        const effDate = effectivePurchaseDate(a);
+        if (!effDate || !a.currentPrice || !a.cost) {
             excludedCount++;
             continue;
         }
-        const ret = annualizedReturn(a.cost, a.currentPrice, a.purchaseDate);
+        const ret = annualizedReturn(a.cost, a.currentPrice, effDate);
         if (ret === null) {
             excludedCount++;
             continue;
@@ -55,16 +61,16 @@ export function benchmarkAnnualizedReturn(
 }
 
 export function portfolioHoldingDays(assets: Asset[]): number {
-    const datedAssets = assets.filter(a => a.purchaseDate && a.purchaseDate > 0);
+    const datedAssets = assets.filter(a => effectivePurchaseDate(a) !== undefined);
     if (datedAssets.length === 0) return 0;
-    const earliest = datedAssets.reduce((min, a) => Math.min(min, a.purchaseDate!), Infinity);
+    const earliest = datedAssets.reduce((min, a) => Math.min(min, effectivePurchaseDate(a)!), Infinity);
     return Math.floor((Date.now() - earliest) / 86400000);
 }
 
 export function portfolioStartDate(assets: Asset[]): number | null {
-    const datedAssets = assets.filter(a => a.purchaseDate && a.purchaseDate > 0);
+    const datedAssets = assets.filter(a => effectivePurchaseDate(a) !== undefined);
     if (datedAssets.length === 0) return null;
-    return datedAssets.reduce((min, a) => Math.min(min, a.purchaseDate!), Infinity);
+    return datedAssets.reduce((min, a) => Math.min(min, effectivePurchaseDate(a)!), Infinity);
 }
 
 export interface GroupedAssetReturn {
@@ -94,9 +100,9 @@ export function groupedAssetReturns(
         const first = lots[0];
         const rate = first.market === 'TW' ? 1 : (exchangeRate || 32.5);
 
-        const datedLots = lots.filter(a => a.purchaseDate && a.purchaseDate > 0);
+        const datedLots = lots.filter(a => effectivePurchaseDate(a) !== undefined);
         const earliestDate = datedLots.length > 0
-            ? datedLots.reduce((min, a) => Math.min(min, a.purchaseDate!), Infinity)
+            ? datedLots.reduce((min, a) => Math.min(min, effectivePurchaseDate(a)!), Infinity)
             : 0;
         const holdingDays = earliestDate > 0
             ? Math.floor((Date.now() - earliestDate) / 86400000)
@@ -105,8 +111,9 @@ export function groupedAssetReturns(
         let weightedSum = 0;
         let totalWeight = 0;
         for (const a of lots) {
-            if (!a.purchaseDate || !a.currentPrice || !a.cost) continue;
-            const ret = annualizedReturn(a.cost, a.currentPrice, a.purchaseDate);
+            const effDate = effectivePurchaseDate(a);
+            if (!effDate || !a.currentPrice || !a.cost) continue;
+            const ret = annualizedReturn(a.cost, a.currentPrice, effDate);
             if (ret === null) continue;
             const mktValue = a.currentPrice * a.quantity;
             weightedSum += ret * mktValue;

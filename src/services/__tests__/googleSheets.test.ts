@@ -1,11 +1,57 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { googleSheetsService } from '../googleSheets';
+import { googleSheetsService, snapshotsEqualManaged } from '../googleSheets';
 
 describe('googleSheetsService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         globalThis.fetch = vi.fn();
         localStorage.clear();
+    });
+
+    it('writes the sync snapshot in one batch without clearing unrelated columns', async () => {
+        (globalThis.fetch as any).mockImplementation((url: string) => {
+            if (url.includes('fields=sheets')) return Promise.resolve({ status: 200, ok: true, json: async () => ({ sheets: [
+                'Portfolio', 'ExchangeConfigs', 'History', 'SellRecords'
+            ].map(title => ({ properties: { title } })) }) });
+            return Promise.resolve({ status: 200, ok: true, json: async () => ({}) });
+        });
+        await googleSheetsService.writeSyncSnapshot('token', 'id', {
+            Portfolio: [['RecordId'], ['synthetic']],
+            ExchangeConfigs: [['ExchangeName']],
+            History: [['Date']],
+            SellRecords: [['RecordId']],
+        });
+        const writes = (globalThis.fetch as any).mock.calls.filter((call: any) => call[0].includes('values:batchUpdate'));
+        expect(writes).toHaveLength(1);
+        const payload = JSON.parse(writes[0][1].body);
+        expect(payload.data.map((entry: any) => entry.range)).toEqual([
+            "'Portfolio'!A1:O2", "'ExchangeConfigs'!A1:D1", "'History'!A1:D1", "'SellRecords'!A1:Q1",
+        ]);
+        expect(payload.valueInputOption).toBe('RAW');
+        expect((globalThis.fetch as any).mock.calls.some((call: any) => call[0].includes(':clear'))).toBe(false);
+    });
+
+    it('pads a shrinking snapshot through the previous cloud row count and tolerates float rounding', async () => {
+        (globalThis.fetch as any).mockImplementation((url: string) => {
+            if (url.includes('fields=sheets')) return Promise.resolve({ status: 200, ok: true, json: async () => ({ sheets: [
+                'Portfolio', 'ExchangeConfigs', 'History', 'SellRecords'
+            ].map(title => ({ properties: { title } })) }) });
+            if (url.includes('/values/Portfolio!')) return Promise.resolve({ status: 200, ok: true, json: async () => ({ values: [['RecordId'], ['one'], ['stale'], ['stale']] }) });
+            return Promise.resolve({ status: 200, ok: true, json: async () => ({}) });
+        });
+        await googleSheetsService.writeSyncSnapshot('token', 'id', {
+            Portfolio: [['RecordId'], ['one']], ExchangeConfigs: [['ExchangeName']],
+            History: [['Date']], SellRecords: [['RecordId']],
+        }, { Portfolio: [['RecordId'], ['one'], ['stale'], ['stale']], ExchangeConfigs: [], History: [], SellRecords: [] });
+        const write = (globalThis.fetch as any).mock.calls.find((call: any) => call[0].includes('values:batchUpdate'));
+        const portfolio = JSON.parse(write[1].body).data[0];
+        expect(portfolio.range).toBe("'Portfolio'!A1:O4");
+        expect(portfolio.values[2].every((cell: string) => cell === '')).toBe(true);
+        expect(portfolio.values[3].every((cell: string) => cell === '')).toBe(true);
+
+        const a = { Portfolio: [['RecordId', 'S', 'N', 'T', 'M', 'Q', 'C'], ['r1', '2330.TW', 'TSMC', 'stock', 'TW', 93, 1284.58064516129]], ExchangeConfigs: [], History: [], SellRecords: [] };
+        const b = { Portfolio: [['RecordId', 'S', 'N', 'T', 'M', 'Q', 'C'], ['r1', '2330.TW', 'TSMC', 'stock', 'TW', 93, 1284.5806451613]], ExchangeConfigs: [], History: [], SellRecords: [] };
+        expect(snapshotsEqualManaged(a, b)).toBe(true);
     });
 
     it('should use spreadsheetId from localStorage if valid', async () => {
