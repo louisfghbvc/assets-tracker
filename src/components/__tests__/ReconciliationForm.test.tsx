@@ -207,4 +207,71 @@ describe('Simplified cross-lot SellAssetModal (Potato Mode)', () => {
         fireEvent.click(screen.getByRole('button', { name: '確認賣出' }));
         await waitFor(() => expect(sellAsset).toHaveBeenCalledWith(expect.objectContaining({ assetId: 1, soldQuantity: 2 })));
     });
+
+    it('does not reset user-entered fields when currentExchangeRate updates while open', async () => {
+        const { rerender } = render(
+            <SellAssetModal
+                isOpen
+                onClose={vi.fn()}
+                asset={mocks.rows[0]}
+                defaultScope="all"
+                currentExchangeRate={32}
+                language="zh"
+            />,
+        );
+
+        await waitFor(() => expect(screen.getByText(/整檔（105 股）/)).toBeInTheDocument());
+
+        const qtyInput = screen.getByPlaceholderText('Max 105') as HTMLInputElement;
+        const priceInput = screen.getByPlaceholderText('每單位價格') as HTMLInputElement;
+        const dateInput = screen.getByDisplayValue(/^\d{4}-\d{2}-\d{2}$/) as HTMLInputElement;
+        const feesInput = screen.getAllByPlaceholderText('0')[0] as HTMLInputElement;
+
+        fireEvent.change(qtyInput, { target: { value: '10' } });
+        fireEvent.change(priceInput, { target: { value: '2010' } });
+        fireEvent.change(dateInput, { target: { value: '2026-11-23' } });
+        fireEvent.change(feesInput, { target: { value: '8' } });
+
+        rerender(
+            <SellAssetModal
+                isOpen
+                onClose={vi.fn()}
+                asset={mocks.rows[0]}
+                defaultScope="all"
+                currentExchangeRate={32.45}
+                language="zh"
+            />,
+        );
+
+        expect((screen.getByPlaceholderText('Max 103') as HTMLInputElement).value).toBe('10');
+        expect((screen.getByPlaceholderText('每單位價格') as HTMLInputElement).value).toBe('2010');
+        expect((screen.getByDisplayValue('2026-11-23') as HTMLInputElement).value).toBe('2026-11-23');
+        expect((screen.getAllByPlaceholderText('0')[0] as HTMLInputElement).value).toBe('8');
+    });
+
+    it('lazy-renders lot diff rows only after advanced details is opened', async () => {
+        render(
+            <SellAssetModal
+                isOpen
+                onClose={vi.fn()}
+                asset={mocks.rows[0]}
+                defaultScope="all"
+                currentExchangeRate={32}
+                language="zh"
+            />,
+        );
+
+        await waitFor(() => expect(screen.getByText(/整檔（105 股）/)).toBeInTheDocument());
+        fireEvent.change(screen.getByDisplayValue(/^\d{4}-\d{2}-\d{2}$/), { target: { value: '2026-11-23' } });
+        fireEvent.change(screen.getByPlaceholderText('Max 103'), { target: { value: '10' } });
+
+        await waitFor(() => expect(screen.getByText(/扣股：103 → 剩 93 股/)).toBeInTheDocument());
+        expect(document.querySelectorAll('.reconciliation-diff-row')).toHaveLength(0);
+
+        const details = document.querySelector('details.sell-advanced-details') as HTMLDetailsElement;
+        details.open = true;
+        fireEvent(details, new Event('toggle'));
+
+        await waitFor(() => expect(document.querySelectorAll('.reconciliation-diff-row')).toHaveLength(28));
+    });
 });

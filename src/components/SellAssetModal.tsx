@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
+import DatePickerInput from './DatePickerInput';
 import { db, type Asset, type DcaAllocationMethod, type DcaCostBasisMode } from '../db/database';
 import { sellAsset, ValidationError } from '../services/portfolio';
 import {
@@ -78,6 +79,9 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
     const [dcaCostBasisMode, setDcaCostBasisMode] = useState<DcaCostBasisMode>('proportional');
     const [exchangeRateInput, setExchangeRateInput] = useState('');
     const [recordOnly, setRecordOnly] = useState(false);
+    const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
+    const exchangeRateRef = useRef(currentExchangeRate);
+    exchangeRateRef.current = currentExchangeRate;
 
     const today = new Date().toLocaleDateString('sv');
 
@@ -97,8 +101,9 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         setReference('');
         setDcaAllocationMethod('pro-rata');
         setDcaCostBasisMode('proportional');
-        setExchangeRateInput(asset.market !== 'TW' && currentExchangeRate > 0 ? String(currentExchangeRate) : '');
+        setExchangeRateInput(asset.market !== 'TW' && exchangeRateRef.current > 0 ? String(exchangeRateRef.current) : '');
         setRecordOnly(false);
+        setIsAdvancedOpen(false);
 
         let cancelled = false;
         const loadSymbolLots = async () => {
@@ -121,7 +126,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [isOpen, asset, defaultScope, currentExchangeRate]);
+    }, [isOpen, asset, defaultScope]);
 
     const sellDateMs = useMemo(() => parseLocalDateInput(sellDateStr || today), [sellDateStr, today]);
 
@@ -358,6 +363,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                         <label>{t('sellQuantity')} *</label>
                         <input
                             type="number"
+                            inputMode="decimal"
                             min="0"
                             max={maxQty}
                             step="any"
@@ -372,6 +378,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                         <label>{t('sellPriceLabel')} *</label>
                         <input
                             type="number"
+                            inputMode="decimal"
                             min="0"
                             step="any"
                             value={sellPrice}
@@ -383,11 +390,12 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
 
                     <div className="form-group">
                         <label>{t('sellDateLabel')} *</label>
-                        <input
-                            type="date"
+                        <DatePickerInput
                             value={sellDateStr}
-                            onChange={e => { setSellDateStr(e.target.value); setError(null); }}
+                            onChange={v => { setSellDateStr(v); setError(null); }}
+                            language={language}
                             className="modal-input"
+                            ariaLabel={t('sellDateLabel')}
                         />
                     </div>
 
@@ -395,6 +403,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                         <label>{t('feesLabel')}</label>
                         <input
                             type="number"
+                            inputMode="decimal"
                             min="0"
                             step="any"
                             value={fees}
@@ -457,7 +466,10 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                     )}
 
                     {isAllScope && (
-                        <details className="sell-advanced-details">
+                        <details
+                            className="sell-advanced-details"
+                            onToggle={e => setIsAdvancedOpen(e.currentTarget.open)}
+                        >
                             <summary>{t('sellAdvancedToggle')}</summary>
                             <div className="sell-advanced-body">
                                 <div className="form-row reconciliation-grid-2">
@@ -466,6 +478,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                                         <input
                                             className="modal-input"
                                             type="number"
+                                            inputMode="decimal"
                                             min="0"
                                             step="any"
                                             value={confirmedBasis}
@@ -478,6 +491,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                                         <input
                                             className="modal-input"
                                             type="number"
+                                            inputMode="decimal"
                                             min="0"
                                             step="any"
                                             value={remainingBasis}
@@ -492,6 +506,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                                         <input
                                             className="modal-input"
                                             type="number"
+                                            inputMode="decimal"
                                             min="0"
                                             step="any"
                                             value={tax}
@@ -516,6 +531,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                                         <input
                                             className="modal-input"
                                             type="number"
+                                            inputMode="decimal"
                                             min="0"
                                             step="any"
                                             value={exchangeRateInput}
@@ -558,7 +574,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                                     <span>{t('sellRecordOnlyCheckbox')}</span>
                                 </label>
 
-                                {crossLotState.preview && (
+                                {isAdvancedOpen && crossLotState.preview && (
                                     <div className="reconciliation-diff-list">
                                         <p className="reconciliation-diff-title">
                                             {t('reconciliationBeforeAfterTitle')}

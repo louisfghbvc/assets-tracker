@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Save } from 'lucide-react';
 import { db, type Asset } from '../db/database';
 import { translations } from '../translations';
+import DatePickerInput from './DatePickerInput';
 
 interface EditAssetModalProps {
     isOpen: boolean;
@@ -75,6 +76,7 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
                             <label>{t('quantity')}</label>
                             <input
                                 type="number"
+                                inputMode="decimal"
                                 step="any"
                                 value={quantity}
                                 onChange={(e) => setQuantity(e.target.value)}
@@ -87,6 +89,7 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
                             <label>{t('averageCost')}</label>
                             <input
                                 type="number"
+                                inputMode="decimal"
                                 step="any"
                                 value={cost}
                                 onChange={(e) => setCost(e.target.value)}
@@ -97,10 +100,11 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
 
                     <div className="form-group">
                         <label>{t('purchaseDate')}</label>
-                        <input
-                            type="date"
+                        <DatePickerInput
                             value={purchaseDate !== undefined ? toLocalDateValue(purchaseDate) : ''}
-                            onChange={(e) => { if (!e.target.value) { setPurchaseDate(undefined); return; } const [y, m, d] = e.target.value.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
+                            onChange={(val) => { if (!val) { setPurchaseDate(undefined); return; } const [y, m, d] = val.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
+                            allowClear
+                            ariaLabel={t('purchaseDate')}
                         />
                     </div>
 

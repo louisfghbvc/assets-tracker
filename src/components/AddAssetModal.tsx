@@ -3,6 +3,7 @@ import { X, Plus, Loader2 } from 'lucide-react';
 import { db } from '../db/database';
 import { searchService, SearchResult } from '../services/search';
 import { translations } from '../translations';
+import DatePickerInput from './DatePickerInput';
 
 interface AddAssetModalProps {
     isOpen: boolean;
@@ -193,6 +194,7 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
                             <label>{t('quantity')}</label>
                             <input
                                 type="number"
+                                inputMode="decimal"
                                 step="any"
                                 value={quantity}
                                 onChange={(e) => setQuantity(e.target.value)}
@@ -204,6 +206,7 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
                             <label>{t('averageCost')}</label>
                             <input
                                 type="number"
+                                inputMode="decimal"
                                 step="any"
                                 value={cost}
                                 onChange={(e) => setCost(e.target.value)}
@@ -215,10 +218,10 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
 
                     <div className="form-group">
                         <label>{t('purchaseDate')}</label>
-                        <input
-                            type="date"
+                        <DatePickerInput
                             value={new Date(purchaseDate - new Date(purchaseDate).getTimezoneOffset() * 60000).toISOString().slice(0, 10)}
-                            onChange={(e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
+                            onChange={(val) => { if (!val) return; const [y, m, d] = val.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
+                            ariaLabel={t('purchaseDate')}
                         />
                     </div>
 
