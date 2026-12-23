@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
-import { db, type Asset, type BuyKind, type DcaAllocationMethod, type DcaCostBasisMode } from '../db/database';
+import { db, type Asset, type DcaAllocationMethod, type DcaCostBasisMode } from '../db/database';
 import { sellAsset, ValidationError } from '../services/portfolio';
 import {
     applyReconciliation,
@@ -8,7 +8,6 @@ import {
     isLotEligibleOnSellDate,
     previewReconciliation,
     ReconciliationError,
-    type Allocation,
     type ReconciliationInput,
     type ReconciliationPreview,
 } from '../services/reconciliation';
@@ -18,6 +17,7 @@ interface SellAssetModalProps {
     isOpen: boolean;
     onClose: () => void;
     asset: Asset | null;
+    defaultScope?: 'single' | 'all';
     currentExchangeRate: number;
     onSold?: () => void;
     language: Language;
@@ -51,6 +51,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
     isOpen,
     onClose,
     asset,
+    defaultScope = 'single',
     currentExchangeRate,
     onSold,
     language,
@@ -65,22 +66,18 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const [reconcile, setReconcile] = useState(false);
-    const [lots, setLots] = useState<Asset[]>([]);
-    const [allocations, setAllocations] = useState<Allocation[]>([]);
-    const [mode, setMode] = useState<'deduct' | 'record-only'>('deduct');
-    const [reference, setReference] = useState('');
+    const [allSymbolLots, setAllSymbolLots] = useState<Asset[]>([]);
+    const [sellScope, setSellScope] = useState<'single' | 'all'>(defaultScope);
+
+    // Optional advanced overrides (collapsed by default)
+    const [tax, setTax] = useState('');
     const [confirmedBasis, setConfirmedBasis] = useState('');
     const [remainingBasis, setRemainingBasis] = useState('');
-    const [tax, setTax] = useState('');
-    const [accountId, setAccountId] = useState('');
-    const [currency, setCurrency] = useState('');
-    const [exchangeRateInput, setExchangeRateInput] = useState('');
-    const [dcaSoldQtyInput, setDcaSoldQtyInput] = useState('');
+    const [reference, setReference] = useState('');
     const [dcaAllocationMethod, setDcaAllocationMethod] = useState<DcaAllocationMethod>('pro-rata');
     const [dcaCostBasisMode, setDcaCostBasisMode] = useState<DcaCostBasisMode>('proportional');
-    const [mixedOrderConfirmed, setMixedOrderConfirmed] = useState(false);
-    const [reconciliationPreview, setReconciliationPreview] = useState<ReconciliationPreview | null>(null);
+    const [exchangeRateInput, setExchangeRateInput] = useState('');
+    const [recordOnly, setRecordOnly] = useState(false);
 
     const today = new Date().toLocaleDateString('sv');
 
@@ -92,34 +89,149 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         setFees('');
         setError(null);
         setIsSubmitting(false);
-        setReconcile(false);
-        setLots([]);
-        setAllocations([]);
-        setMode('deduct');
-        setReference('');
+        setAllSymbolLots([]);
+        setSellScope('single');
+        setTax('');
         setConfirmedBasis('');
         setRemainingBasis('');
-        setTax('');
-        setAccountId(asset.accountId ?? '');
-        setCurrency(asset.currency ?? (asset.market === 'TW' ? 'TWD' : 'USD'));
-        setExchangeRateInput(asset.market !== 'TW' && currentExchangeRate > 0 ? String(currentExchangeRate) : '');
-        setDcaSoldQtyInput('');
+        setReference('');
         setDcaAllocationMethod('pro-rata');
         setDcaCostBasisMode('proportional');
-        setMixedOrderConfirmed(false);
-        setReconciliationPreview(null);
-    }, [isOpen, asset, currentExchangeRate]);
+        setExchangeRateInput(asset.market !== 'TW' && currentExchangeRate > 0 ? String(currentExchangeRate) : '');
+        setRecordOnly(false);
 
-    const resetLoadedLots = () => {
-        setLots([]);
-        setAllocations([]);
-        setDcaSoldQtyInput('');
-        setMixedOrderConfirmed(false);
-        setReconciliationPreview(null);
+        let cancelled = false;
+        const loadSymbolLots = async () => {
+            try {
+                if (!db?.assets?.toArray) return;
+                const all = await db.assets.toArray();
+                if (cancelled) return;
+                const matching = all
+                    .filter((l) => l.symbol === asset.symbol && l.market === asset.market && l.quantity > 0)
+                    .sort((a, b) => (getEffectiveLotDate(a) ?? 0) - (getEffectiveLotDate(b) ?? 0) || (a.id ?? 0) - (b.id ?? 0));
+                setAllSymbolLots(matching);
+                if (defaultScope === 'all' && matching.length > 1) {
+                    setSellScope('all');
+                }
+            } catch {
+                // Gracefully stay in single-asset mode if IndexedDB is unavailable
+            }
+        };
+        void loadSymbolLots();
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, asset, defaultScope, currentExchangeRate]);
+
+    const sellDateMs = useMemo(() => parseLocalDateInput(sellDateStr || today), [sellDateStr, today]);
+
+    const { eligibleLots, laterLots, eligibleTotalQty, eligibleTotalBasis, eligibleAvgCost } = useMemo(() => {
+        const eligible: Asset[] = [];
+        const later: Asset[] = [];
+        for (const lot of allSymbolLots) {
+            const lotDate = getEffectiveLotDate(lot);
+            if (recordOnly || lotDate === undefined || isLotEligibleOnSellDate(lotDate, sellDateMs)) {
+                eligible.push(lot);
+            } else {
+                later.push(lot);
+            }
+        }
+        const totalQty = eligible.reduce((sum, l) => sum + l.quantity, 0);
+        const totalBasis = eligible.reduce((sum, l) => sum + l.quantity * l.cost, 0);
+        const avgCost = totalQty > 0 ? totalBasis / totalQty : 0;
+        return {
+            eligibleLots: eligible,
+            laterLots: later,
+            eligibleTotalQty: totalQty,
+            eligibleTotalBasis: totalBasis,
+            eligibleAvgCost: avgCost,
+        };
+    }, [allSymbolLots, sellDateMs, recordOnly]);
+
+    const laterQty = useMemo(() => laterLots.reduce((sum, l) => sum + l.quantity, 0), [laterLots]);
+    const isAllScope = sellScope === 'all' && allSymbolLots.length > 1;
+    const maxQty = isAllScope ? (recordOnly ? undefined : eligibleTotalQty) : asset?.quantity;
+    const heldQtyDisplay = isAllScope ? eligibleTotalQty : (asset?.quantity ?? 0);
+
+    const buildReconciliationInput = (refValue: string): ReconciliationInput | null => {
+        if (!asset || eligibleLots.length === 0) return null;
+        const qty = parseFloat(soldQuantity);
+        const price = parseFloat(sellPrice);
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return null;
+
+        const cleanCurrency = asset.currency?.trim().toUpperCase() || (asset.market === 'TW' ? 'TWD' : 'USD');
+        const cleanAccount = asset.accountId?.trim() || 'default';
+        const parsedFees = fees.trim() === '' ? 0 : Number(fees);
+        const parsedTax = tax.trim() === '' ? 0 : Number(tax);
+        const parsedConfirmedBasis = confirmedBasis.trim() === '' ? undefined : Number(confirmedBasis);
+        const parsedRemainingBasis = remainingBasis.trim() === '' ? undefined : Number(remainingBasis);
+        const parsedRate = asset.market !== 'TW'
+            ? (exchangeRateInput.trim() !== '' ? Number(exchangeRateInput) : (currentExchangeRate > 0 ? currentExchangeRate : undefined))
+            : undefined;
+
+        return {
+            reference: refValue,
+            mode: recordOnly ? 'record-only' : 'deduct',
+            accountId: cleanAccount,
+            currency: cleanCurrency,
+            sellDate: sellDateMs,
+            soldQuantity: qty,
+            sellPrice: price,
+            fees: parsedFees,
+            tax: parsedTax,
+            confirmedBasis: parsedConfirmedBasis,
+            remainingBasis: parsedRemainingBasis,
+            exchangeRateAtSale: parsedRate,
+            dcaSoldQuantity: recordOnly ? undefined : qty,
+            dcaAllocationMethod,
+            dcaCostBasisMode,
+            allowUndatedLots: true,
+            allowFlexibleAccount: true,
+            allocations: eligibleLots.map((lot) => ({
+                assetId: lot.id!,
+                quantity: recordOnly ? qty : 0,
+                buyKind: 'dca',
+                accountId: cleanAccount,
+                currency: cleanCurrency,
+            })),
+        };
     };
 
-    const preview = useMemo(() => {
-        if (!asset) return null;
+    const crossLotState = useMemo<{ preview: ReconciliationPreview | null; error: string | null }>(() => {
+        if (!isAllScope || !asset) return { preview: null, error: null };
+        const qty = parseFloat(soldQuantity);
+        const price = parseFloat(sellPrice);
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+            return { preview: null, error: null };
+        }
+        const input = buildReconciliationInput(reference.trim() || '__preview__');
+        if (!input) return { preview: null, error: null };
+        try {
+            return { preview: previewReconciliation(eligibleLots, input), error: null };
+        } catch (e) {
+            return { preview: null, error: e instanceof Error ? e.message : t('sellFailedError') };
+        }
+    }, [
+        isAllScope,
+        asset,
+        eligibleLots,
+        soldQuantity,
+        sellPrice,
+        fees,
+        tax,
+        confirmedBasis,
+        remainingBasis,
+        reference,
+        dcaAllocationMethod,
+        dcaCostBasisMode,
+        exchangeRateInput,
+        currentExchangeRate,
+        recordOnly,
+        sellDateMs,
+    ]);
+
+    const singlePreview = useMemo(() => {
+        if (isAllScope || !asset) return null;
         const qty = parseFloat(soldQuantity);
         const price = parseFloat(sellPrice);
         const feesNum = parseFloat(fees) || 0;
@@ -128,151 +240,11 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         let gainTWD: number | undefined;
         if (asset.market !== 'TW') gainTWD = gain * currentExchangeRate;
         return { gain, gainTWD };
-    }, [soldQuantity, sellPrice, fees, asset, currentExchangeRate]);
+    }, [isAllScope, soldQuantity, sellPrice, fees, asset, currentExchangeRate]);
 
-    const selectedSummary = useMemo(() => {
-        const byId = new Map(lots.map((l) => [l.id, l]));
-        let dcaCount = 0;
-        let dcaTotalQty = 0;
-        let dcaTotalBasis = 0;
-        let manualSoldQty = 0;
-
-        for (const alloc of allocations) {
-            const lot = byId.get(alloc.assetId);
-            if (!lot) continue;
-            const kind = alloc.buyKind ?? lot.buyKind ?? 'unknown';
-            if (kind === 'dca') {
-                dcaCount += 1;
-                dcaTotalQty += lot.quantity;
-                dcaTotalBasis += lot.quantity * lot.cost;
-            } else if (kind === 'manual') {
-                manualSoldQty += alloc.quantity || 0;
-            }
-        }
-        const dcaAvgCost = dcaTotalQty > 0 ? dcaTotalBasis / dcaTotalQty : 0;
-        return { dcaCount, dcaTotalQty, dcaAvgCost, manualSoldQty };
-    }, [lots, allocations]);
-
-    const effectiveDcaSoldStr = dcaSoldQtyInput !== ''
-        ? dcaSoldQtyInput
-        : (selectedSummary.dcaCount > 0 && selectedSummary.manualSoldQty === 0 ? soldQuantity : '');
-    const effectiveDcaSoldNum = Number(effectiveDcaSoldStr) || 0;
-    const isMixedSale = mode === 'deduct' && effectiveDcaSoldNum > 0 && selectedSummary.manualSoldQty > 0;
     const isBackdated = sellDateStr !== today;
 
     if (!isOpen || !asset) return null;
-
-    const loadLots = async () => {
-        const sellDateMs = parseLocalDateInput(sellDateStr);
-        const targetAccount = accountId.trim();
-        const targetCurrency = currency.trim().toUpperCase();
-        const all = await db.assets.toArray();
-        const matching = all
-            .filter(
-                (l) =>
-                    l.symbol === asset.symbol
-                    && l.market === asset.market
-                    && (!l.accountId || !targetAccount || l.accountId === targetAccount)
-                    && (!l.currency || !targetCurrency || l.currency.toUpperCase() === targetCurrency)
-                    && (mode === 'record-only' || isLotEligibleOnSellDate(getEffectiveLotDate(l), sellDateMs)),
-            )
-            .sort((a, b) => (getEffectiveLotDate(a) ?? 0) - (getEffectiveLotDate(b) ?? 0) || (a.id ?? 0) - (b.id ?? 0));
-        setLots(matching);
-        setAllocations([]);
-        setDcaSoldQtyInput('');
-        setMixedOrderConfirmed(false);
-        setReconciliationPreview(null);
-        setError(null);
-    };
-
-    const toggleLot = (lot: Asset, checked: boolean) => {
-        setAllocations((old) => {
-            if (!checked) return old.filter((a) => a.assetId !== lot.id);
-            if (old.some((a) => a.assetId === lot.id)) return old;
-            return [
-                ...old,
-                {
-                    assetId: lot.id!,
-                    quantity: 0,
-                    buyKind: lot.buyKind ?? 'unknown',
-                    accountId: accountId.trim(),
-                    currency: currency.trim().toUpperCase(),
-                },
-            ];
-        });
-        setReconciliationPreview(null);
-    };
-
-    const selectAllLots = () => {
-        setAllocations(
-            lots.map((lot) => ({
-                assetId: lot.id!,
-                quantity: 0,
-                buyKind: lot.buyKind ?? 'unknown',
-                accountId: accountId.trim(),
-                currency: currency.trim().toUpperCase(),
-            })),
-        );
-        setReconciliationPreview(null);
-    };
-
-    const markAllUnknownAs = (targetKind: BuyKind) => {
-        setAllocations((old) =>
-            old.map((a) => (a.buyKind === 'unknown' ? { ...a, buyKind: targetKind } : a)),
-        );
-        setReconciliationPreview(null);
-    };
-
-    const updateAllocation = (assetId: number, update: Partial<Allocation>) => {
-        setAllocations((old) => old.map((a) => (a.assetId === assetId ? { ...a, ...update } : a)));
-        setReconciliationPreview(null);
-    };
-
-    const makeReconciliationInput = (): ReconciliationInput => {
-        const cleanAccount = accountId.trim();
-        const cleanCurrency = currency.trim().toUpperCase();
-        const hasDcaSelected = selectedSummary.dcaCount > 0;
-        const parsedRate = asset.market !== 'TW' && exchangeRateInput.trim() !== ''
-            ? Number(exchangeRateInput)
-            : (asset.market !== 'TW' && currentExchangeRate > 0 ? currentExchangeRate : undefined);
-
-        return {
-            reference: reference.trim(),
-            mode,
-            accountId: cleanAccount,
-            currency: cleanCurrency,
-            sellDate: parseLocalDateInput(sellDateStr),
-            soldQuantity: Number(soldQuantity),
-            sellPrice: Number(sellPrice),
-            fees: Number(fees) || 0,
-            tax: Number(tax) || 0,
-            confirmedBasis: Number(confirmedBasis),
-            remainingBasis: remainingBasis.trim() === '' ? undefined : Number(remainingBasis),
-            exchangeRateAtSale: parsedRate,
-            dcaSoldQuantity: mode === 'deduct' && hasDcaSelected
-                ? (effectiveDcaSoldStr.trim() === '' ? 0 : Number(effectiveDcaSoldStr))
-                : undefined,
-            dcaAllocationMethod: hasDcaSelected ? dcaAllocationMethod : undefined,
-            dcaCostBasisMode: hasDcaSelected ? dcaCostBasisMode : undefined,
-            mixedOrderConfirmed: isMixedSale ? mixedOrderConfirmed : undefined,
-            allocations: allocations.map((a) => ({
-                ...a,
-                accountId: cleanAccount,
-                currency: cleanCurrency,
-            })),
-        };
-    };
-
-    const handleReconciliationPreview = () => {
-        try {
-            const result = previewReconciliation(lots, makeReconciliationInput());
-            setReconciliationPreview(result);
-            setError(null);
-        } catch (e) {
-            setReconciliationPreview(null);
-            setError(e instanceof Error ? e.message : t('sellFailedError'));
-        }
-    };
 
     const handleSubmit = async () => {
         if (isSubmitting) return;
@@ -283,19 +255,20 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         const feesNum = fees ? parseFloat(fees) : undefined;
 
         if (isNaN(qty) || qty <= 0) { setError(t('invalidQtyError')); return; }
-        if (!reconcile && qty > asset.quantity) { setError(t('exceedsHoldingsError')); return; }
+        if (!isAllScope && qty > asset.quantity) { setError(t('exceedsHoldingsError')); return; }
         if (isNaN(price) || price <= 0) { setError(t('invalidSellPriceError')); return; }
         if (feesNum !== undefined && isNaN(feesNum)) { setError(t('invalidFeesError')); return; }
 
-        const sellDate = parseLocalDateInput(sellDateStr);
-
         setIsSubmitting(true);
         try {
-            if (reconcile) {
-                if (!reconciliationPreview) {
-                    throw new ReconciliationError(t('reconciliationPreviewRequired'));
+            if (isAllScope) {
+                const submitRef = reference.trim() || `sell-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                const submitInput = buildReconciliationInput(submitRef);
+                if (!submitInput) {
+                    throw new ReconciliationError(t('invalidQtyError'));
                 }
-                await applyReconciliation(makeReconciliationInput(), reconciliationPreview.fingerprint);
+                const freshPreview = previewReconciliation(eligibleLots, submitInput);
+                await applyReconciliation(submitInput, freshPreview.fingerprint);
                 onSold?.();
                 onClose();
                 return;
@@ -304,7 +277,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                 assetId: asset.id!,
                 soldQuantity: qty,
                 sellPrice: price,
-                sellDate,
+                sellDate: sellDateMs,
                 fees: feesNum,
                 exchangeRateAtSale: asset.market !== 'TW' ? currentExchangeRate : undefined,
             });
@@ -320,6 +293,9 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
         }
     };
 
+    const unitLabel = asset.market === 'TW' ? 'TWD' : (asset.currency?.toUpperCase() || 'USD');
+    const displayError = error || (isAllScope ? crossLotState.error : null);
+
     return (
         <div className="modal-overlay" onClick={onClose}>
             <div className="modal-content" onClick={e => e.stopPropagation()}>
@@ -329,9 +305,53 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                 </div>
 
                 <div className="modal-body">
+                    {allSymbolLots.length > 1 && (
+                        <div className="sell-scope-tabs" role="tablist">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={sellScope === 'all'}
+                                className={`sell-scope-tab ${sellScope === 'all' ? 'active' : ''}`}
+                                onClick={() => {
+                                    setSellScope('all');
+                                    setError(null);
+                                }}
+                            >
+                                {t('sellScopeAll').replace('{qty}', formatQty(eligibleTotalQty))}
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={sellScope === 'single'}
+                                className={`sell-scope-tab ${sellScope === 'single' ? 'active' : ''}`}
+                                onClick={() => {
+                                    setSellScope('single');
+                                    setError(null);
+                                }}
+                            >
+                                {t('sellScopeSingle').replace('{qty}', formatQty(asset.quantity))}
+                            </button>
+                        </div>
+                    )}
+
                     <div className="form-group">
                         <label>{t('heldQuantity')}</label>
-                        <div className="readonly-value">{asset.quantity}</div>
+                        <div className="readonly-value">{formatQty(heldQtyDisplay)}</div>
+                        {isAllScope && (
+                            <p className="sell-eligible-banner">
+                                {t('sellEligibleSummary')
+                                    .replace('{count}', String(eligibleLots.length))
+                                    .replace('{avg}', formatMoney(eligibleAvgCost))}
+                                {laterLots.length > 0 && !recordOnly && (
+                                    <>
+                                        {' · '}
+                                        {t('sellLaterLotsNotice')
+                                            .replace('{count}', String(laterLots.length))
+                                            .replace('{qty}', formatQty(laterQty))}
+                                    </>
+                                )}
+                            </p>
+                        )}
                     </div>
 
                     <div className="form-group">
@@ -339,15 +359,11 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                         <input
                             type="number"
                             min="0"
-                            max={reconcile ? undefined : asset.quantity}
+                            max={maxQty}
                             step="any"
                             value={soldQuantity}
-                            onChange={e => {
-                                setSoldQuantity(e.target.value);
-                                setError(null);
-                                setReconciliationPreview(null);
-                            }}
-                            placeholder={`Max ${asset.quantity}`}
+                            onChange={e => { setSoldQuantity(e.target.value); setError(null); }}
+                            placeholder={maxQty !== undefined ? `Max ${formatQty(maxQty)}` : ''}
                             className="modal-input"
                         />
                     </div>
@@ -359,11 +375,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                             min="0"
                             step="any"
                             value={sellPrice}
-                            onChange={e => {
-                                setSellPrice(e.target.value);
-                                setError(null);
-                                setReconciliationPreview(null);
-                            }}
+                            onChange={e => { setSellPrice(e.target.value); setError(null); }}
                             placeholder={t('pricePerUnit')}
                             className="modal-input"
                         />
@@ -374,11 +386,7 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                         <input
                             type="date"
                             value={sellDateStr}
-                            onChange={e => {
-                                setSellDateStr(e.target.value);
-                                setError(null);
-                                resetLoadedLots();
-                            }}
+                            onChange={e => { setSellDateStr(e.target.value); setError(null); }}
                             className="modal-input"
                         />
                     </div>
@@ -390,401 +398,187 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                             min="0"
                             step="any"
                             value={fees}
-                            onChange={e => {
-                                setFees(e.target.value);
-                                setError(null);
-                                setReconciliationPreview(null);
-                            }}
+                            onChange={e => { setFees(e.target.value); setError(null); }}
                             placeholder="0"
                             className="modal-input"
                         />
                     </div>
 
-                    <label className="reconciliation-toggle">
-                        <input
-                            type="checkbox"
-                            checked={reconcile}
-                            onChange={e => {
-                                setReconcile(e.target.checked);
-                                resetLoadedLots();
-                                setError(null);
-                            }}
-                        />{' '}
-                        {t('reconciliationMode')}
-                    </label>
-
-                    {reconcile && (
-                        <section className="reconciliation-panel">
-                            <p className="reconciliation-help">
-                                {t(mode === 'record-only' ? 'reconciliationRecordOnlyHelp' : 'reconciliationHelp')}
-                            </p>
-
-                            <label className="reconciliation-field">
-                                {t('reconciliationReference')} *
-                                <input
-                                    className="modal-input"
-                                    value={reference}
-                                    onChange={e => {
-                                        setReference(e.target.value);
-                                        setReconciliationPreview(null);
-                                    }}
-                                />
-                            </label>
-
-                            <div className="form-row reconciliation-grid-2">
-                                <label className="reconciliation-field">
-                                    {t('reconciliationAccount')} *
-                                    <input
-                                        className="modal-input"
-                                        value={accountId}
-                                        onChange={e => {
-                                            setAccountId(e.target.value);
-                                            resetLoadedLots();
-                                        }}
-                                    />
-                                </label>
-                                <label className="reconciliation-field">
-                                    {t('reconciliationCurrency')} *
-                                    <input
-                                        className="modal-input"
-                                        value={currency}
-                                        onChange={e => {
-                                            setCurrency(e.target.value);
-                                            resetLoadedLots();
-                                        }}
-                                    />
-                                </label>
-                            </div>
-
-                            {asset.market !== 'TW' && (
-                                <label className="reconciliation-field">
-                                    {t('reconciliationExchangeRate')}
-                                    <input
-                                        className="modal-input"
-                                        type="number"
-                                        min="0"
-                                        step="any"
-                                        value={exchangeRateInput}
-                                        onChange={e => {
-                                            setExchangeRateInput(e.target.value);
-                                            setReconciliationPreview(null);
-                                        }}
-                                    />
-                                </label>
-                            )}
-
-                            <label className="reconciliation-field">
-                                {t('reconciliationModeLabel')}
-                                <select
-                                    className="modal-input"
-                                    value={mode}
-                                    onChange={e => {
-                                        setMode(e.target.value as 'deduct' | 'record-only');
-                                        resetLoadedLots();
-                                    }}
-                                >
-                                    <option value="deduct">{t('reconciliationDeduct')}</option>
-                                    <option value="record-only">{t('reconciliationRecordOnly')}</option>
-                                </select>
-                            </label>
-
-                            <div className="reconciliation-actions">
-                                <button type="button" className="modal-cancel-btn" onClick={loadLots}>
-                                    {t('reconciliationLoadLots')}
-                                </button>
-                                <button type="button" className="modal-cancel-btn" disabled={!lots.length} onClick={selectAllLots}>
-                                    {t('reconciliationSelectAll')}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="modal-cancel-btn"
-                                    disabled={!allocations.length}
-                                    onClick={() => {
-                                        setAllocations([]);
-                                        setDcaSoldQtyInput('');
-                                        setMixedOrderConfirmed(false);
-                                        setReconciliationPreview(null);
-                                    }}
-                                >
-                                    {t('reconciliationClearSelection')}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="modal-cancel-btn"
-                                    disabled={!allocations.some((a) => a.buyKind === 'unknown')}
-                                    onClick={() => markAllUnknownAs('dca')}
-                                >
-                                    {t('reconciliationMarkUnknownDca')}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="modal-cancel-btn"
-                                    disabled={!allocations.some((a) => a.buyKind === 'unknown')}
-                                    onClick={() => markAllUnknownAs('manual')}
-                                >
-                                    {t('reconciliationMarkUnknownManual')}
-                                </button>
-                            </div>
-
-                            {mode === 'deduct' && selectedSummary.dcaCount > 0 && (
-                                <div className="reconciliation-dca-box">
-                                    <div className="reconciliation-dca-header">
-                                        <strong>{t('reconciliationDcaPoolTitle')}</strong>
-                                        <span>
-                                            {t('reconciliationDcaPoolSummary')
-                                                .replace('{count}', String(selectedSummary.dcaCount))
-                                                .replace('{qty}', formatQty(selectedSummary.dcaTotalQty))
-                                                .replace('{avg}', formatMoney(selectedSummary.dcaAvgCost))}
-                                        </span>
-                                    </div>
-                                    <label className="reconciliation-field">
-                                        {t('reconciliationDcaPoolQty')}
-                                        <input
-                                            className="modal-input"
-                                            type="number"
-                                            min="0"
-                                            max={selectedSummary.dcaTotalQty}
-                                            step="any"
-                                            value={effectiveDcaSoldStr}
-                                            onChange={e => {
-                                                setDcaSoldQtyInput(e.target.value);
-                                                setReconciliationPreview(null);
-                                            }}
-                                        />
-                                    </label>
-                                    <div className="form-row reconciliation-grid-2">
-                                        <label className="reconciliation-field">
-                                            {t('reconciliationDcaMethod')}
-                                            <select
-                                                className="modal-input"
-                                                value={dcaAllocationMethod}
-                                                onChange={e => {
-                                                    setDcaAllocationMethod(e.target.value as DcaAllocationMethod);
-                                                    setReconciliationPreview(null);
-                                                }}
-                                            >
-                                                <option value="pro-rata">{t('reconciliationMethodProRata')}</option>
-                                                <option value="fifo">{t('reconciliationMethodFifo')}</option>
-                                            </select>
-                                        </label>
-                                        <label className="reconciliation-field">
-                                            {t('reconciliationDcaCostMode')}
-                                            <select
-                                                className="modal-input"
-                                                value={dcaCostBasisMode}
-                                                onChange={e => {
-                                                    setDcaCostBasisMode(e.target.value as DcaCostBasisMode);
-                                                    setReconciliationPreview(null);
-                                                }}
-                                            >
-                                                <option value="proportional">{t('reconciliationCostProportional')}</option>
-                                                <option value="weighted-average">{t('reconciliationCostWeightedAvg')}</option>
-                                            </select>
-                                        </label>
-                                    </div>
-                                </div>
-                            )}
-
-                            {lots.length > 0 && (
-                                <div className="reconciliation-lots-list">
-                                    {lots.map((lot) => {
-                                        const allocation = allocations.find((a) => a.assetId === lot.id);
-                                        const effectiveDate = getEffectiveLotDate(lot);
-                                        const lotDateText = formatLotDate(effectiveDate, t('reconciliationUnknownDate'));
-                                        const effectiveKind = allocation?.buyKind ?? lot.buyKind ?? 'unknown';
-                                        const showPerLotQty = Boolean(allocation) && (mode === 'record-only' || effectiveKind !== 'dca');
-                                        return (
-                                            <div className="reconciliation-lot" key={lot.id}>
-                                                <label className="reconciliation-lot-check">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={Boolean(allocation)}
-                                                        onChange={e => toggleLot(lot, e.target.checked)}
-                                                    />{' '}
-                                                    <span>
-                                                        {t('reconciliationIncludeLot')} · <strong>{lot.symbol}</strong> · {formatQty(lot.quantity)} @ {formatMoney(lot.cost)} · {lotDateText}
-                                                    </span>
-                                                </label>
-                                                {allocation && (
-                                                    <div className="form-row reconciliation-lot-controls">
-                                                        {showPerLotQty && (
-                                                            <label className="reconciliation-field">
-                                                                {t('reconciliationAllocatedQty')}
-                                                                <input
-                                                                    className="modal-input"
-                                                                    type="number"
-                                                                    min="0"
-                                                                    max={mode === 'deduct' ? lot.quantity : undefined}
-                                                                    step="any"
-                                                                    value={allocation.quantity || ''}
-                                                                    onChange={e =>
-                                                                        updateAllocation(lot.id!, {
-                                                                            quantity: Number(e.target.value),
-                                                                        })
-                                                                    }
-                                                                />
-                                                            </label>
-                                                        )}
-                                                        <label className="reconciliation-field">
-                                                            {t('reconciliationBuyKind')}
-                                                            <select
-                                                                className="modal-input"
-                                                                value={allocation.buyKind}
-                                                                onChange={e =>
-                                                                    updateAllocation(lot.id!, {
-                                                                        buyKind: e.target.value as BuyKind,
-                                                                    })
-                                                                }
-                                                            >
-                                                                <option value="unknown">{t('reconciliationUnknown')}</option>
-                                                                <option value="manual">{t('reconciliationManual')}</option>
-                                                                <option value="dca">{t('reconciliationDca')}</option>
-                                                            </select>
-                                                        </label>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-
-                            {isMixedSale && (
-                                <label className="reconciliation-mixed-confirm">
-                                    <input
-                                        type="checkbox"
-                                        checked={mixedOrderConfirmed}
-                                        onChange={e => {
-                                            setMixedOrderConfirmed(e.target.checked);
-                                            setReconciliationPreview(null);
-                                        }}
-                                    />{' '}
-                                    <span>{t('reconciliationMixedConfirm')}</span>
-                                </label>
-                            )}
-
-                            <div className="form-row reconciliation-grid-2">
-                                <label className="reconciliation-field">
-                                    {t('reconciliationSaleBasis')} *
-                                    <input
-                                        className="modal-input"
-                                        type="number"
-                                        min="0"
-                                        step="any"
-                                        value={confirmedBasis}
-                                        onChange={e => {
-                                            setConfirmedBasis(e.target.value);
-                                            setReconciliationPreview(null);
-                                        }}
-                                    />
-                                </label>
-                                <label className="reconciliation-field">
-                                    {t('reconciliationRemainingBasis')}
-                                    <input
-                                        className="modal-input"
-                                        type="number"
-                                        min="0"
-                                        step="any"
-                                        value={remainingBasis}
-                                        onChange={e => {
-                                            setRemainingBasis(e.target.value);
-                                            setReconciliationPreview(null);
-                                        }}
-                                    />
-                                </label>
-                            </div>
-
-                            <label className="reconciliation-field">
-                                {t('reconciliationTax')}
-                                <input
-                                    className="modal-input"
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={tax}
-                                    onChange={e => {
-                                        setTax(e.target.value);
-                                        setReconciliationPreview(null);
-                                    }}
-                                />
-                            </label>
-
-                            <button
-                                type="button"
-                                className="modal-cancel-btn reconciliation-preview-btn"
-                                disabled={!lots.length}
-                                onClick={handleReconciliationPreview}
-                            >
-                                {t('reconciliationPreview')}
-                            </button>
-
-                            {reconciliationPreview && (
-                                <div className={`sell-preview reconciliation-summary ${reconciliationPreview.gain >= 0 ? 'gain' : 'loss'}`}>
-                                    <strong>{t('reconciliationPreviewResult')}</strong>
-                                    <div className="reconciliation-summary-grid">
-                                        <span>{t('reconciliationGross')}: {formatMoney(reconciliationPreview.gross)}</span>
-                                        <span>{t('feesLabel')}: {formatMoney(reconciliationPreview.fees)} · {t('reconciliationTax')}: {formatMoney(reconciliationPreview.tax)}</span>
-                                        <span>{t('reconciliationEstimatedBasis')}: {formatMoney(reconciliationPreview.estimatedBasis)}</span>
-                                        <span>
-                                            {t('reconciliationSaleBasis')}: {formatMoney(reconciliationPreview.basis)}
-                                            {' '}({t('reconciliationBasisDiff')}: {reconciliationPreview.basisDifference >= 0 ? '+' : ''}{formatMoney(reconciliationPreview.basisDifference)})
-                                        </span>
-                                        <span>
-                                            {t('realizedPreview')} {reconciliationPreview.gain >= 0 ? '+' : ''}{formatMoney(reconciliationPreview.gain)} {reconciliationPreview.market === 'TW' ? 'TWD' : (currency.trim().toUpperCase() || 'USD')}
-                                            {reconciliationPreview.realizedGainTWD !== undefined && (
-                                                <> (≈ {reconciliationPreview.realizedGainTWD >= 0 ? '+' : ''}{Math.round(reconciliationPreview.realizedGainTWD).toLocaleString()} TWD)</>
-                                            )}
-                                        </span>
-                                        <span>
-                                            {t('heldQuantity')}: {formatQty(reconciliationPreview.preSaleQuantity)} → {formatQty(reconciliationPreview.remainingQuantity)}
-                                        </span>
-                                        <span>
-                                            {t('reconciliationRemainingBasis')}: {formatMoney(reconciliationPreview.remainingBasis)} ({t('reconciliationSelectedLotsOnly')})
-                                        </span>
-                                        <span>
-                                            {t('reconciliationAllocationScope')}: {reconciliationPreview.allocations.length}
-                                        </span>
-                                    </div>
-                                    <div className="reconciliation-diff-list">
-                                        <p className="reconciliation-diff-title">{t('reconciliationBeforeAfterTitle')}</p>
-                                        {reconciliationPreview.allocations.map((a) => (
-                                            <div key={a.assetId} className="reconciliation-diff-row">
-                                                <span className="diff-date">
-                                                    {formatLotDate(a.originalPurchaseDate ?? a.originalPoolAsOfDate, t('reconciliationUnknownDate'))}
-                                                </span>
-                                                <span className="diff-qty">
-                                                    {formatQty(a.originalQuantity)} → {a.newQuantity <= 1e-8 ? t('reconciliationDeletedTag') : formatQty(a.newQuantity)}
-                                                </span>
-                                                <span className="diff-cost">
-                                                    {formatMoney(a.originalCost)} → {a.newQuantity <= 1e-8 ? '—' : formatMoney(a.newCost)}
-                                                </span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </section>
-                    )}
-
-                    {!reconcile && preview !== null && (
-                        <div className={`sell-preview ${preview.gain >= 0 ? 'gain' : 'loss'}`}>
+                    {!isAllScope && singlePreview !== null && (
+                        <div className={`sell-preview ${singlePreview.gain >= 0 ? 'gain' : 'loss'}`}>
                             <span className="preview-label">{t('realizedPreview')}</span>
                             <span className="preview-value">
-                                {preview.gain >= 0 ? '+' : ''}
-                                {preview.gain.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                                {asset.market !== 'TW' ? ' USD' : ' TWD'}
+                                {singlePreview.gain >= 0 ? '+' : ''}
+                                {singlePreview.gain.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                {' '}{unitLabel}
                             </span>
-                            {preview.gainTWD !== undefined && (
+                            {singlePreview.gainTWD !== undefined && (
                                 <span className="preview-twd">
-                                    {' '}≈ {preview.gainTWD >= 0 ? '+' : ''}
-                                    {preview.gainTWD.toLocaleString(undefined, { maximumFractionDigits: 0 })} TWD
+                                    {' '}≈ {singlePreview.gainTWD >= 0 ? '+' : ''}
+                                    {singlePreview.gainTWD.toLocaleString(undefined, { maximumFractionDigits: 0 })} TWD
                                     {isBackdated && <span className="approx-label"> ({t('approx')})</span>}
                                 </span>
                             )}
                         </div>
                     )}
 
-                    {error && <div className="modal-error">{error}</div>}
+                    {isAllScope && crossLotState.preview && (
+                        <div className={`sell-preview reconciliation-summary ${crossLotState.preview.gain >= 0 ? 'gain' : 'loss'}`}>
+                            <div className="reconciliation-summary-main">
+                                <span className="preview-label">{t('realizedPreview')}</span>
+                                <span className="preview-value">
+                                    {crossLotState.preview.gain >= 0 ? '+' : ''}
+                                    {formatMoney(crossLotState.preview.gain)} {unitLabel}
+                                    {crossLotState.preview.realizedGainTWD !== undefined && (
+                                        <span className="preview-twd">
+                                            {' '}≈ {crossLotState.preview.realizedGainTWD >= 0 ? '+' : ''}
+                                            {Math.round(crossLotState.preview.realizedGainTWD).toLocaleString()} TWD
+                                        </span>
+                                    )}
+                                </span>
+                            </div>
+                            <div className="reconciliation-summary-grid">
+                                <span>
+                                    {recordOnly
+                                        ? t('reconciliationRecordOnly')
+                                        : t('sellDeductSummary')
+                                            .replace('{before}', formatQty(crossLotState.preview.preSaleQuantity))
+                                            .replace('{after}', formatQty(crossLotState.preview.remainingQuantity))
+                                            .replace('{count}', String(crossLotState.preview.allocations.filter(a => a.newQuantity > 1e-8).length))}
+                                </span>
+                                <span>
+                                    {confirmedBasis.trim() !== ''
+                                        ? `${t('reconciliationSaleBasis')}: $${formatMoney(crossLotState.preview.basis)}`
+                                        : `${t('sellAvgCostLabel')}: $${formatMoney(crossLotState.preview.basis / crossLotState.preview.quantity)}`}
+                                    {!recordOnly && ` · ${t('reconciliationRemainingBasis')}: $${formatMoney(crossLotState.preview.remainingBasis)}`}
+                                </span>
+                            </div>
+                        </div>
+                    )}
+
+                    {isAllScope && (
+                        <details className="sell-advanced-details">
+                            <summary>{t('sellAdvancedToggle')}</summary>
+                            <div className="sell-advanced-body">
+                                <div className="form-row reconciliation-grid-2">
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationSaleBasis')}
+                                        <input
+                                            className="modal-input"
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={confirmedBasis}
+                                            onChange={e => { setConfirmedBasis(e.target.value); setError(null); }}
+                                            placeholder={eligibleTotalBasis > 0 ? formatMoney(eligibleAvgCost * (Number(soldQuantity) || 0)) : ''}
+                                        />
+                                    </label>
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationRemainingBasis')}
+                                        <input
+                                            className="modal-input"
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={remainingBasis}
+                                            onChange={e => { setRemainingBasis(e.target.value); setError(null); }}
+                                        />
+                                    </label>
+                                </div>
+
+                                <div className="form-row reconciliation-grid-2">
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationTax')}
+                                        <input
+                                            className="modal-input"
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={tax}
+                                            onChange={e => { setTax(e.target.value); setError(null); }}
+                                            placeholder="0"
+                                        />
+                                    </label>
+                                    <label className="reconciliation-field">
+                                        {t('sellOptionalReference')}
+                                        <input
+                                            className="modal-input"
+                                            type="text"
+                                            value={reference}
+                                            onChange={e => { setReference(e.target.value); setError(null); }}
+                                        />
+                                    </label>
+                                </div>
+
+                                {asset.market !== 'TW' && (
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationExchangeRate')}
+                                        <input
+                                            className="modal-input"
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={exchangeRateInput}
+                                            onChange={e => { setExchangeRateInput(e.target.value); setError(null); }}
+                                        />
+                                    </label>
+                                )}
+
+                                <div className="form-row reconciliation-grid-2">
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationDcaMethod')}
+                                        <select
+                                            className="modal-input"
+                                            value={dcaAllocationMethod}
+                                            onChange={e => { setDcaAllocationMethod(e.target.value as DcaAllocationMethod); setError(null); }}
+                                        >
+                                            <option value="pro-rata">{t('reconciliationMethodProRata')}</option>
+                                            <option value="fifo">{t('reconciliationMethodFifo')}</option>
+                                        </select>
+                                    </label>
+                                    <label className="reconciliation-field">
+                                        {t('reconciliationDcaCostMode')}
+                                        <select
+                                            className="modal-input"
+                                            value={dcaCostBasisMode}
+                                            onChange={e => { setDcaCostBasisMode(e.target.value as DcaCostBasisMode); setError(null); }}
+                                        >
+                                            <option value="proportional">{t('reconciliationCostProportional')}</option>
+                                            <option value="weighted-average">{t('reconciliationCostWeightedAvg')}</option>
+                                        </select>
+                                    </label>
+                                </div>
+
+                                <label className="reconciliation-toggle">
+                                    <input
+                                        type="checkbox"
+                                        checked={recordOnly}
+                                        onChange={e => { setRecordOnly(e.target.checked); setError(null); }}
+                                    />{' '}
+                                    <span>{t('sellRecordOnlyCheckbox')}</span>
+                                </label>
+
+                                {crossLotState.preview && (
+                                    <div className="reconciliation-diff-list">
+                                        <p className="reconciliation-diff-title">
+                                            {t('reconciliationBeforeAfterTitle')}
+                                            {' · '}
+                                            {t('reconciliationBasisDiff')}: {crossLotState.preview.basisDifference >= 0 ? '+' : ''}{formatMoney(crossLotState.preview.basisDifference)}
+                                        </p>
+                                        {crossLotState.preview.allocations.map((a) => (
+                                            <div key={a.assetId} className="reconciliation-diff-row">
+                                                <span>{formatLotDate(a.originalPurchaseDate ?? a.originalPoolAsOfDate, t('reconciliationUnknownDate'))}</span>
+                                                <span>{formatQty(a.originalQuantity)} → {a.newQuantity <= 1e-8 ? t('reconciliationDeletedTag') : formatQty(a.newQuantity)}</span>
+                                                <span>{formatMoney(a.originalCost)} → {a.newQuantity <= 1e-8 ? '—' : formatMoney(a.newCost)}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </details>
+                    )}
+
+                    {displayError && <div className="modal-error">{displayError}</div>}
                 </div>
 
                 <div className="modal-footer">
@@ -792,9 +586,9 @@ const SellAssetModal: React.FC<SellAssetModalProps> = ({
                     <button
                         className="modal-sell-btn"
                         onClick={handleSubmit}
-                        disabled={isSubmitting || !soldQuantity || !sellPrice || (reconcile && !reconciliationPreview)}
+                        disabled={isSubmitting || !soldQuantity || !sellPrice || (isAllScope && Boolean(crossLotState.error))}
                     >
-                        {isSubmitting ? t('processing') : (reconcile ? t('reconciliationApply') : t('confirmSell'))}
+                        {isSubmitting ? t('processing') : t('confirmSell')}
                     </button>
                 </div>
             </div>

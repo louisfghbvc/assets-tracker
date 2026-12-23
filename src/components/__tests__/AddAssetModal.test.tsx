@@ -172,22 +172,19 @@ describe('AddAssetModal', () => {
         expect(firstValue).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     });
 
-    it('saves buyKind, accountId, and market-default currency metadata', async () => {
+    it('sets market-default currency silently without cluttering the add form', async () => {
         render(<AddAssetModal {...mockProps} />);
+        expect(screen.queryByPlaceholderText('e.g. main')).not.toBeInTheDocument();
         fireEvent.click(screen.getByText('US Stocks'));
         fireEvent.change(screen.getByPlaceholderText('Start typing to search...'), { target: { value: 'NVDA' } });
         const inputs = screen.getAllByPlaceholderText('0.00');
         fireEvent.change(inputs[0], { target: { value: '2' } });
         fireEvent.change(inputs[1], { target: { value: '120' } });
-        fireEvent.change(screen.getByDisplayValue('Manual'), { target: { value: 'dca' } });
-        fireEvent.change(screen.getByPlaceholderText('e.g. main'), { target: { value: 'us-broker' } });
 
         fireEvent.submit(screen.getByRole('button', { name: /Add Asset/i }));
         expect(vi.mocked(db.assets.add)).toHaveBeenCalledWith(expect.objectContaining({
             symbol: 'NVDA',
             market: 'US',
-            buyKind: 'dca',
-            accountId: 'us-broker',
             currency: 'USD',
         }));
     });

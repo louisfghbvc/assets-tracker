@@ -490,4 +490,77 @@ describe('cross-lot reconciliation (Scheme 2 — keep lots unmerged)', () => {
         await applyReconciliation(req, pr.fingerprint);
         expect((await db.assets.get(1))?.quantity).toBe(5);
     });
+
+    it('defaults confirmedBasis to weighted average cost and supports allowUndatedLots & allowFlexibleAccount', async () => {
+        const undatedLot = makeAsset(1, 4, 100, {
+            recordId: 'undated-1',
+            purchaseDate: undefined,
+            poolAsOfDate: undefined,
+            accountId: 'acct-A',
+            currency: 'TWD',
+        });
+        const datedLot = makeAsset(2, 6, 150, {
+            recordId: 'dated-2',
+            purchaseDate: new Date(2026, 10, 20).getTime(),
+            accountId: 'acct-B',
+            currency: 'TWD',
+        });
+        const futureLot = makeAsset(3, 2, 200, {
+            recordId: 'future-3',
+            purchaseDate: new Date(2026, 10, 25).getTime(),
+            accountId: 'acct-B',
+            currency: 'TWD',
+        });
+        await db.assets.bulkAdd([undatedLot, datedLot, futureLot]);
+
+        // Without allowUndatedLots / allowFlexibleAccount, strict validation rejects
+        expect(() =>
+            previewReconciliation(
+                [undatedLot, datedLot],
+                makeInput({
+                    confirmedBasis: undefined,
+                    soldQuantity: 2,
+                    dcaSoldQuantity: 2,
+                    allocations: [{ assetId: 1, quantity: 0 }, { assetId: 2, quantity: 0 }],
+                }),
+            ),
+        ).toThrow(ReconciliationError);
+
+        // With allowUndatedLots + allowFlexibleAccount, omitted confirmedBasis uses weighted avg (130/share)
+        const req = makeInput({
+            reference: 'simple-auto-1',
+            confirmedBasis: undefined,
+            soldQuantity: 5,
+            sellPrice: 200,
+            fees: 0,
+            tax: 0,
+            dcaSoldQuantity: 5,
+            allowUndatedLots: true,
+            allowFlexibleAccount: true,
+            allocations: [{ assetId: 1, quantity: 0 }, { assetId: 2, quantity: 0 }],
+        });
+        const pr = await previewStoredReconciliation(req);
+        expect(pr.basis).toBeCloseTo(650, 6); // 5 * ((4*100 + 6*150) / 10) = 5 * 130
+        expect(pr.remainingBasis).toBeCloseTo(650, 6);
+        expect(pr.gain).toBeCloseTo(350, 6);
+
+        // Future lot is STILL strictly rejected even with allowUndatedLots
+        expect(() =>
+            previewReconciliation(
+                [undatedLot, futureLot],
+                makeInput({
+                    confirmedBasis: undefined,
+                    soldQuantity: 1,
+                    dcaSoldQuantity: 1,
+                    allowUndatedLots: true,
+                    allowFlexibleAccount: true,
+                    allocations: [{ assetId: 1, quantity: 0 }, { assetId: 3, quantity: 0 }],
+                }),
+            ),
+        ).toThrow(/不晚於賣出日/);
+
+        await applyReconciliation(req, pr.fingerprint);
+        const after = await db.assets.toArray();
+        expect(after.reduce((s, a) => s + a.quantity, 0)).toBe(7); // 10 - 5 + 2 untouched future
+    });
 });

@@ -33,7 +33,7 @@ export interface ReconciliationInput {
     sellPrice: number;
     fees?: number;
     tax?: number;
-    confirmedBasis: number;
+    confirmedBasis?: number;
     remainingBasis?: number;
     accountId: string;
     currency: string;
@@ -42,6 +42,8 @@ export interface ReconciliationInput {
     dcaAllocationMethod?: DcaAllocationMethod;
     dcaCostBasisMode?: DcaCostBasisMode;
     mixedOrderConfirmed?: boolean;
+    allowUndatedLots?: boolean;
+    allowFlexibleAccount?: boolean;
     allocations: Allocation[];
 }
 
@@ -265,7 +267,7 @@ export function previewReconciliation(
         || !Number.isFinite(input.sellDate)
         || !isPositive(input.soldQuantity)
         || !isPositive(input.sellPrice)
-        || !isPositive(input.confirmedBasis)
+        || (input.confirmedBasis !== undefined && !isPositive(input.confirmedBasis))
         || !isNonNegative(fees)
         || !isNonNegative(tax)
         || !accountId
@@ -315,19 +317,25 @@ export function previewReconciliation(
         if (asset.symbol !== first.symbol || asset.market !== first.market) {
             throw new ReconciliationError('標的或市場不一致');
         }
-        const resolvedAccount = allocation.accountId?.trim() || asset.accountId?.trim() || '';
-        const resolvedCurrency = (allocation.currency?.trim() || asset.currency?.trim() || '').toUpperCase();
+        const resolvedAccount = allocation.accountId?.trim() || asset.accountId?.trim() || (input.allowFlexibleAccount ? accountId : '');
+        const resolvedCurrency = (allocation.currency?.trim() || asset.currency?.trim() || (input.allowFlexibleAccount ? currency : '')).toUpperCase();
         if (
-            (asset.accountId !== undefined && asset.accountId !== accountId)
-            || (asset.currency !== undefined && asset.currency.toUpperCase() !== currency)
-            || resolvedAccount !== accountId
-            || resolvedCurrency !== currency
+            !input.allowFlexibleAccount
+            && (
+                (asset.accountId !== undefined && asset.accountId !== accountId)
+                || (asset.currency !== undefined && asset.currency.toUpperCase() !== currency)
+                || resolvedAccount !== accountId
+                || resolvedCurrency !== currency
+            )
         ) {
             throw new ReconciliationError('帳戶或幣別未明確對應');
         }
 
         const lotDate = getEffectiveLotDate(asset);
-        if (input.mode === 'deduct' && !isLotEligibleOnSellDate(lotDate, input.sellDate)) {
+        const dateEligible = lotDate === undefined
+            ? Boolean(input.allowUndatedLots)
+            : isLotEligibleOnSellDate(lotDate, input.sellDate);
+        if (input.mode === 'deduct' && !dateEligible) {
             throw new ReconciliationError('扣抵需要已知且不晚於賣出日的買入日期');
         }
         if (!isNonNegative(allocation.quantity)) {
@@ -406,12 +414,17 @@ export function previewReconciliation(
             ? input.soldQuantity * (dcaPreSaleBasis / dcaQty)
             : valid.reduce((sum, x) => sum + x.allocation.quantity * x.asset.cost, 0));
 
+    if (!isPositive(estimatedBasis)) {
+        throw new ReconciliationError('估算賣出成本無效');
+    }
+    const effectiveConfirmedBasis = input.confirmedBasis ?? estimatedBasis;
+
     const defaultRemainingBasis = (() => {
         if (input.mode === 'record-only') return preSaleBasis;
         if (closed) return 0;
         if (dcaRemainingQty <= QTY_EPS) return manualRemainingBasis;
         if (dcaSold <= QTY_EPS) return manualRemainingBasis + dcaPreSaleBasis;
-        return preSaleBasis - input.confirmedBasis;
+        return preSaleBasis - effectiveConfirmedBasis;
     })();
 
     const rest = input.mode === 'record-only'
@@ -504,13 +517,13 @@ export function previewReconciliation(
     });
 
     const gross = input.soldQuantity * input.sellPrice;
-    const gain = gross - input.confirmedBasis - fees - tax;
+    const gain = gross - effectiveConfirmedBasis - fees - tax;
     const exchangeRateAtSale = first.market !== 'TW' ? input.exchangeRateAtSale : undefined;
     const realizedGainTWD = first.market !== 'TW' && exchangeRateAtSale !== undefined
         ? gain * exchangeRateAtSale
         : undefined;
     const normalizedRest = closed ? 0 : rest;
-    const expectedBookRemainingBasis = Math.max(0, preSaleBasis - input.confirmedBasis);
+    const expectedBookRemainingBasis = Math.max(0, preSaleBasis - effectiveConfirmedBasis);
 
     return {
         fingerprint: buildFingerprint(input, valid.map((x) => x.asset)),
@@ -521,8 +534,8 @@ export function previewReconciliation(
         fees,
         tax,
         estimatedBasis,
-        basis: input.confirmedBasis,
-        basisDifference: input.confirmedBasis - estimatedBasis,
+        basis: effectiveConfirmedBasis,
+        basisDifference: effectiveConfirmedBasis - estimatedBasis,
         gain,
         exchangeRateAtSale,
         realizedGainTWD,

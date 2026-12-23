@@ -8981,6 +8981,125 @@ input:focus,
   }
 }
 
+/* Simplified cross-lot sell UX */
+.drawer-sell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.drawer-sell-btn:hover {
+  background: rgba(248, 113, 113, 0.22);
+}
+
+.modal-close-btn {
+  padding: 0 !important;
+}
+
+.modal-close-btn svg {
+  flex-shrink: 0;
+}
+
+.sell-scope-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sell-scope-tab {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sell-scope-tab.active {
+  background: rgba(59, 130, 246, 0.22);
+  color: #eff6ff;
+}
+
+.sell-eligible-banner {
+  margin: 6px 0 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.reconciliation-summary-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sell-advanced-details {
+  margin-top: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+
+.sell-advanced-details > summary {
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.sell-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+}
+
+:root[data-theme="light"] .drawer-sell-btn {
+  border-color: rgba(196, 71, 71, 0.35);
+  background: rgba(196, 71, 71, 0.1);
+  color: #a93636;
+}
+
+:root[data-theme="light"] .sell-scope-tabs {
+  border-color: rgba(38, 35, 31, 0.12);
+  background: rgba(38, 35, 31, 0.04);
+}
+
+:root[data-theme="light"] .sell-scope-tab.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 2px rgba(38, 35, 31, 0.08);
+}
+
+:root[data-theme="light"] .sell-advanced-details {
+  border-color: rgba(38, 35, 31, 0.14);
+  background: rgba(38, 35, 31, 0.025);
+}
+
 
 
 

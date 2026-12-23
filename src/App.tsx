@@ -189,6 +189,7 @@ function App() {
   const [noteContent, setNoteContent] = useState('');
   const [isSellModalOpen, setIsSellModalOpen] = useState(false);
   const [sellingAsset, setSellingAsset] = useState<Asset | null>(null);
+  const [sellModalScope, setSellModalScope] = useState<'single' | 'all'>('single');
 
   // Persist hideValues
   useEffect(() => {
@@ -2147,6 +2148,20 @@ function App() {
                           </button>
                           <button
                             type="button"
+                            className="drawer-sell-btn"
+                            data-testid={`sell-symbol-${asset.symbol}`}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (!(await requireAuth())) return;
+                              setSellingAsset(asset.items[0]);
+                              setSellModalScope(asset.items.length > 1 ? 'all' : 'single');
+                              setIsSellModalOpen(true);
+                            }}
+                          >
+                            <span>{t('sellStockAction')}</span>
+                          </button>
+                          <button
+                            type="button"
                             className={`delete-item-btn drawer-delete-btn ${deletingSymbol === asset.symbol ? 'confirm-mode' : ''}`}
                             data-testid={`delete-symbol-${asset.symbol}`}
                             title={deletingSymbol === asset.symbol ? t('confirmDeletion') : t('deleteAsset')}
@@ -2200,6 +2215,7 @@ function App() {
                                     e.stopPropagation();
                                     if (!(await requireAuth())) return;
                                     setSellingAsset(item);
+                                    setSellModalScope('single');
                                     setIsSellModalOpen(true);
                                   }}
                                   title={t('sellPosition')}
@@ -2744,8 +2760,9 @@ function App() {
 
       <SellAssetModal
         isOpen={isSellModalOpen}
-        onClose={() => { setIsSellModalOpen(false); setSellingAsset(null); }}
+        onClose={() => { setIsSellModalOpen(false); setSellingAsset(null); setSellModalScope('single'); }}
         asset={sellingAsset}
+        defaultScope={sellModalScope}
         currentExchangeRate={exchangeRate}
         onSold={() => { setSyncStatus(t('sellSuccess')); setTimeout(() => setSyncStatus(""), 3000); }}
         language={language}

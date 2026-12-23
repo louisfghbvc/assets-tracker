@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { X, Plus, Loader2 } from 'lucide-react';
-import { db, type BuyKind } from '../db/database';
+import { db } from '../db/database';
 import { searchService, SearchResult } from '../services/search';
 import { translations } from '../translations';
 
@@ -18,10 +18,6 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
     const [quantity, setQuantity] = useState('');
     const [cost, setCost] = useState('');
     const [purchaseDate, setPurchaseDate] = useState<number>(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime(); });
-    const [buyKind, setBuyKind] = useState<BuyKind>('manual');
-    const [accountId, setAccountId] = useState('');
-    const [currency, setCurrency] = useState('TWD');
-    const [currencyEdited, setCurrencyEdited] = useState(false);
 
     // Search states
     const [suggestions, setSuggestions] = useState<SearchResult[]>([]);
@@ -35,10 +31,6 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
             setQuantity('');
             setCost('');
             const n = new Date(); setPurchaseDate(new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime());
-            setBuyKind('manual');
-            setAccountId('');
-            setCurrency('TWD');
-            setCurrencyEdited(false);
             setSuggestions([]);
             setShowSuggestions(false);
         }
@@ -97,9 +89,7 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
             lastUpdated: Date.now(),
             source: 'manual',
             purchaseDate,
-            buyKind,
-            accountId: accountId.trim() || undefined,
-            currency: currency.trim().toUpperCase() || (market === 'TW' ? 'TWD' : 'USD'),
+            currency: market === 'TW' ? 'TWD' : 'USD',
         });
 
         // Trigger refresh in parent
@@ -112,9 +102,6 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
         setSymbol(s.symbol);
         setName(s.name);
         setMarket(s.market);
-        if (!currencyEdited) {
-            setCurrency(s.market === 'TW' ? 'TWD' : 'USD');
-        }
         setShowSuggestions(false);
     };
 
@@ -137,9 +124,6 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
                                     className={`market-btn ${market === m ? 'active' : ''}`}
                                     onClick={() => {
                                         setMarket(m);
-                                        if (!currencyEdited) {
-                                            setCurrency(m === 'TW' ? 'TWD' : 'USD');
-                                        }
                                         setSuggestions([]);
                                     }}
                                 >
@@ -236,38 +220,6 @@ const AddAssetModal: React.FC<AddAssetModalProps> = ({ isOpen, onClose, onAssetA
                             value={new Date(purchaseDate - new Date(purchaseDate).getTimezoneOffset() * 60000).toISOString().slice(0, 10)}
                             onChange={(e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
                         />
-                    </div>
-
-                    <div className="form-row reconciliation-meta-row">
-                        <div className="form-group">
-                            <label>{t('reconciliationBuyKind')}</label>
-                            <select value={buyKind} onChange={(e) => setBuyKind(e.target.value as BuyKind)}>
-                                <option value="manual">{t('reconciliationManual')}</option>
-                                <option value="dca">{t('reconciliationDca')}</option>
-                                <option value="unknown">{t('reconciliationUnknown')}</option>
-                            </select>
-                        </div>
-                        <div className="form-group">
-                            <label>{t('reconciliationAccount')}</label>
-                            <input
-                                type="text"
-                                value={accountId}
-                                onChange={(e) => setAccountId(e.target.value)}
-                                placeholder="e.g. main"
-                            />
-                        </div>
-                        <div className="form-group">
-                            <label>{t('reconciliationCurrency')}</label>
-                            <input
-                                type="text"
-                                value={currency}
-                                onChange={(e) => {
-                                    setCurrency(e.target.value);
-                                    setCurrencyEdited(true);
-                                }}
-                                placeholder="TWD / USD"
-                            />
-                        </div>
                     </div>
 
                     <button type="submit" className="submit-btn">

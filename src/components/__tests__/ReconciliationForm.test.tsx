@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SellAssetModal from '../SellAssetModal';
 import { db } from '../../db/database';
+import { sellAsset } from '../../services/portfolio';
 import { ReconciliationError } from '../../services/reconciliation';
 
 const mocks = vi.hoisted(() => {
@@ -22,8 +23,8 @@ vi.mock('../../db/database', () => ({
             toArray: vi.fn(async () => mocks.rows),
             get: vi.fn(async (id: number) => mocks.rows.find((row) => row.id === id)),
             update: vi.fn(async (id: number, changes: any) => {
-                const target = mocks.rows.find((row) => row.id === id);
-                if (target) Object.assign(target, changes);
+                const idx = mocks.rows.findIndex((row) => row.id === id);
+                if (idx >= 0) mocks.rows[idx] = { ...mocks.rows[idx], ...changes };
                 return 1;
             }),
             delete: vi.fn(async (id: number) => {
@@ -41,7 +42,15 @@ vi.mock('../../db/database', () => ({
             })),
             add: mocks.addSpy,
         },
-        transaction: async (...args: any[]) => args[args.length - 1](),
+        transaction: async (...args: any[]) => {
+            const snapshot = mocks.rows.map((r) => ({ ...r }));
+            try {
+                return await args[args.length - 1]();
+            } catch (e) {
+                mocks.rows.splice(0, mocks.rows.length, ...snapshot);
+                throw e;
+            }
+        },
     },
 }));
 
@@ -50,13 +59,16 @@ vi.mock('../../services/portfolio', () => ({
     ValidationError: class extends Error {},
 }));
 
-function seed28Lots() {
+function seed29Lots() {
     const qtyPattern = [
         8, 8, 8, 8, 8, 9, 8,
         6, 6, 2, 2, 2, 2, 2, 2, 2, 2,
         2, 2, 2, 2, 2, 1, 1, 2, 1, 1, 2,
     ];
-    return qtyPattern.map((qty, idx) => ({
+    const targetPreSaleBasis = 132311;
+    const baseCost = Math.floor(targetPreSaleBasis / 103);
+    const remainder = targetPreSaleBasis - baseCost * 103;
+    const lots: any[] = qtyPattern.map((qty, idx) => ({
         id: idx + 1,
         recordId: `lot-${idx + 1}`,
         symbol: '2330.TW',
@@ -64,7 +76,7 @@ function seed28Lots() {
         type: 'stock' as const,
         market: 'TW' as const,
         quantity: qty,
-        cost: 1284,
+        cost: idx === 0 ? baseCost + remainder / qty : baseCost,
         currentPrice: 1450,
         lastUpdated: 1,
         source: 'manual' as const,
@@ -73,102 +85,126 @@ function seed28Lots() {
         accountId: 'main',
         currency: 'TWD',
     }));
+    lots.push({
+        id: 29,
+        recordId: 'lot-29',
+        symbol: '2330.TW',
+        name: 'Synthetic Semi',
+        type: 'stock' as const,
+        market: 'TW' as const,
+        quantity: 2,
+        cost: 2104,
+        currentPrice: 1450,
+        lastUpdated: 1,
+        source: 'manual' as const,
+        purchaseDate: new Date(2026, 10, 25).getTime(),
+        buyKind: 'dca' as const,
+        accountId: 'main',
+        currency: 'TWD',
+    });
+    return lots;
 }
 
-describe('ReconciliationForm (Scheme 2)', () => {
+describe('Simplified cross-lot SellAssetModal (Potato Mode)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.rows.splice(0, mocks.rows.length, ...seed28Lots());
+        mocks.rows.splice(0, mocks.rows.length, ...seed29Lots());
         mocks.records.length = 0;
         vi.mocked(db.assets.toArray).mockImplementation((async () => mocks.rows) as any);
     });
 
-    it('keeps existing single-asset flow as default and clears stale lots on mode switch', async () => {
+    it('sells across 28 eligible lots in one click without reference or manual lot loading', async () => {
         render(
             <SellAssetModal
                 isOpen
                 onClose={vi.fn()}
                 asset={mocks.rows[0]}
+                defaultScope="all"
                 currentExchangeRate={32}
-                language="en"
+                language="zh"
             />,
         );
-        const toggle = screen.getByLabelText(/Cross-lot reconciliation/);
-        expect(toggle).not.toBeChecked();
 
-        fireEvent.click(toggle);
-        fireEvent.click(screen.getByRole('button', { name: 'Load eligible lots' }));
-        await waitFor(() => expect(screen.getAllByLabelText(/Include this lot/)).toHaveLength(28));
+        await waitFor(() => expect(screen.getByText(/整檔（105 股）/)).toBeInTheDocument());
 
-        const modeSelect = screen.getByLabelText('Reconciliation Mode');
-        fireEvent.change(modeSelect, { target: { value: 'record-only' } });
-        expect(screen.queryAllByLabelText(/Include this lot/)).toHaveLength(0);
-    });
+        const dateInput = screen.getByDisplayValue(/^\d{4}-\d{2}-\d{2}$/);
+        fireEvent.change(dateInput, { target: { value: '2026-11-23' } });
 
-    it('supports 28-lot bulk select, single DCA pool qty input, preview diff, and apply', async () => {
-        render(
-            <SellAssetModal
-                isOpen
-                onClose={vi.fn()}
-                asset={mocks.rows[0]}
-                currentExchangeRate={32}
-                language="en"
-            />,
-        );
-        fireEvent.click(screen.getByLabelText(/Cross-lot reconciliation/));
-        fireEvent.change(screen.getByPlaceholderText('Max 8'), { target: { value: '10' } });
-        fireEvent.change(screen.getByLabelText(/Broker Reference/), { target: { value: 'syn-ref-28' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Load eligible lots' }));
-        await waitFor(() => expect(screen.getAllByLabelText(/Include this lot/)).toHaveLength(28));
+        await waitFor(() => expect(screen.getByText(/自動從 28 筆可賣批次扣股/)).toBeInTheDocument());
+        expect(screen.getByText(/另有 1 筆（2 股）晚於賣出日，不受影響/)).toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Mark unknown → DCA' }));
+        // Fill only quantity (price is already pre-filled with 1450)
+        fireEvent.change(screen.getByPlaceholderText('Max 103'), { target: { value: '10' } });
 
-        // Single pool-level DCA qty input (auto-synced to 10, max 103)
-        const dcaQtyInput = screen.getByLabelText('Total DCA qty to sell') as HTMLInputElement;
-        expect(dcaQtyInput.value).toBe('10');
-        expect(dcaQtyInput.max).toBe('103');
+        // Live preview shows immediately without clicking any Preview button
+        await waitFor(() => expect(screen.getByText(/扣股：103 → 剩 93 股/)).toBeInTheDocument());
 
-        fireEvent.change(screen.getByLabelText(/Confirmed Sale Basis/), { target: { value: '12845' } });
-        fireEvent.change(screen.getByLabelText(/Remaining Basis/), { target: { value: '119407' } });
+        // Advanced details stay collapsed by default
+        const advancedDetails = document.querySelector('details.sell-advanced-details');
+        expect(advancedDetails).not.toHaveAttribute('open');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Preview reconciliation' }));
-        await waitFor(() => expect(screen.getByText(/Book Estimated Basis/)).toBeInTheDocument());
-        expect(screen.getByText(/Variance vs Book/)).toBeInTheDocument();
-        expect(screen.getByText(/Per-lot changes/)).toBeInTheDocument();
-
-        fireEvent.click(screen.getByRole('button', { name: 'Apply reconciliation' }));
+        fireEvent.click(screen.getByRole('button', { name: '確認賣出' }));
         await waitFor(() => expect(mocks.records).toHaveLength(1));
+
         expect(mocks.records[0].soldQuantity).toBe(10);
-        // Unmerged surviving lots remain > 20 rows
-        expect(mocks.rows.length).toBeGreaterThan(20);
-        expect(mocks.rows.reduce((s, r) => s + r.quantity, 0)).toBe(93);
+        expect(mocks.rows.reduce((s, r) => s + r.quantity, 0)).toBe(95);
+        expect(mocks.rows.filter((r) => r.recordId !== 'lot-29').length).toBe(28);
     });
 
-    it('surfaces ReconciliationError messages instead of swallowing them', async () => {
+    it('allows optional exact broker overrides inside collapsed advanced section', async () => {
         render(
             <SellAssetModal
                 isOpen
                 onClose={vi.fn()}
                 asset={mocks.rows[0]}
+                defaultScope="all"
                 currentExchangeRate={32}
-                language="en"
+                language="zh"
             />,
         );
-        fireEvent.click(screen.getByLabelText(/Cross-lot reconciliation/));
-        fireEvent.change(screen.getByPlaceholderText('Max 8'), { target: { value: '10' } });
-        fireEvent.change(screen.getByLabelText(/Broker Reference/), { target: { value: 'dup-ref' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Load eligible lots' }));
-        await waitFor(() => expect(screen.getAllByLabelText(/Include this lot/)).toHaveLength(28));
 
-        fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Mark unknown → DCA' }));
-        fireEvent.change(screen.getByLabelText(/Confirmed Sale Basis/), { target: { value: '12845' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Preview reconciliation' }));
-        await waitFor(() => expect(screen.getByText(/Book Estimated Basis/)).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText(/整檔（/)).toBeInTheDocument());
+        fireEvent.change(screen.getByDisplayValue(/^\d{4}-\d{2}-\d{2}$/), { target: { value: '2026-11-23' } });
+        await waitFor(() => expect(screen.getByText(/自動從 28 筆可賣批次扣股/)).toBeInTheDocument());
+
+        fireEvent.change(screen.getByPlaceholderText('Max 103'), { target: { value: '10' } });
+        fireEvent.click(screen.getByText('進階微調（選填）'));
+
+        fireEvent.change(screen.getByLabelText('券商認列賣出成本'), { target: { value: '12845' } });
+        fireEvent.change(screen.getByLabelText('券商剩餘成本（選填）'), { target: { value: '119466' } });
+        fireEvent.change(screen.getByLabelText('交易稅'), { target: { value: '43' } });
+
+        fireEvent.click(screen.getByRole('button', { name: '確認賣出' }));
+        await waitFor(() => expect(mocks.records).toHaveLength(1));
+
+        const totalCostAfter = mocks.rows.reduce((s, r) => s + r.quantity * r.cost, 0);
+        expect(totalCostAfter).toBeCloseTo(123674, 4);
+    });
+
+    it('switches to single-lot mode and calls sellAsset, and surfaces ReconciliationError', async () => {
+        render(
+            <SellAssetModal
+                isOpen
+                onClose={vi.fn()}
+                asset={mocks.rows[0]}
+                defaultScope="all"
+                currentExchangeRate={32}
+                language="zh"
+            />,
+        );
+
+        await waitFor(() => expect(screen.getByText(/單筆（/)).toBeInTheDocument());
+        fireEvent.change(screen.getByDisplayValue(/^\d{4}-\d{2}-\d{2}$/), { target: { value: '2026-11-23' } });
+        fireEvent.change(screen.getByPlaceholderText('Max 103'), { target: { value: '10' } });
 
         mocks.addSpy.mockRejectedValueOnce(new ReconciliationError('此交易參考編號已存在，避免重複入帳'));
-        fireEvent.click(screen.getByRole('button', { name: 'Apply reconciliation' }));
+        fireEvent.click(screen.getByRole('button', { name: '確認賣出' }));
         await waitFor(() => expect(screen.getByText('此交易參考編號已存在，避免重複入帳')).toBeInTheDocument());
+
+        vi.mocked(sellAsset).mockResolvedValueOnce({} as any);
+        fireEvent.click(screen.getByRole('tab', { name: /單筆（/ }));
+        fireEvent.change(screen.getByPlaceholderText('Max 8'), { target: { value: '2' } });
+        fireEvent.click(screen.getByRole('button', { name: '確認賣出' }));
+        await waitFor(() => expect(sellAsset).toHaveBeenCalledWith(expect.objectContaining({ assetId: 1, soldQuantity: 2 })));
     });
 });

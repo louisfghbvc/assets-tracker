@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Save } from 'lucide-react';
-import { db, type Asset, type BuyKind } from '../db/database';
+import { db, type Asset } from '../db/database';
 import { translations } from '../translations';
 
 interface EditAssetModalProps {
@@ -15,9 +15,6 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
     const [cost, setCost] = useState('');
     const [name, setName] = useState('');
     const [purchaseDate, setPurchaseDate] = useState<number | undefined>(undefined);
-    const [buyKind, setBuyKind] = useState<BuyKind>('unknown');
-    const [accountId, setAccountId] = useState('');
-    const [currency, setCurrency] = useState('');
 
     useEffect(() => {
         if (asset) {
@@ -25,9 +22,6 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
             setCost(asset.cost.toString());
             setName(asset.name);
             setPurchaseDate(asset.purchaseDate);
-            setBuyKind(asset.buyKind ?? 'unknown');
-            setAccountId(asset.accountId ?? '');
-            setCurrency(asset.currency ?? (asset.market === 'TW' ? 'TWD' : 'USD'));
         }
     }, [asset, isOpen]);
 
@@ -49,9 +43,9 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
             lastUpdated: Date.now(),
             purchaseDate,
             poolAsOfDate: asset.poolAsOfDate,
-            buyKind,
-            accountId: accountId.trim() || undefined,
-            currency: currency.trim().toUpperCase() || undefined,
+            buyKind: asset.buyKind,
+            accountId: asset.accountId,
+            currency: asset.currency,
         });
 
         onClose();
@@ -108,35 +102,6 @@ const EditAssetModal: React.FC<EditAssetModalProps> = ({ isOpen, onClose, asset,
                             value={purchaseDate !== undefined ? toLocalDateValue(purchaseDate) : ''}
                             onChange={(e) => { if (!e.target.value) { setPurchaseDate(undefined); return; } const [y, m, d] = e.target.value.split('-').map(Number); setPurchaseDate(new Date(y, m - 1, d).getTime()); }}
                         />
-                    </div>
-
-                    <div className="form-row reconciliation-meta-row">
-                        <div className="form-group">
-                            <label>{t('reconciliationBuyKind')}</label>
-                            <select value={buyKind} onChange={(e) => setBuyKind(e.target.value as BuyKind)}>
-                                <option value="unknown">{t('reconciliationUnknown')}</option>
-                                <option value="manual">{t('reconciliationManual')}</option>
-                                <option value="dca">{t('reconciliationDca')}</option>
-                            </select>
-                        </div>
-                        <div className="form-group">
-                            <label>{t('reconciliationAccount')}</label>
-                            <input
-                                type="text"
-                                value={accountId}
-                                onChange={(e) => setAccountId(e.target.value)}
-                                placeholder="e.g. main"
-                            />
-                        </div>
-                        <div className="form-group">
-                            <label>{t('reconciliationCurrency')}</label>
-                            <input
-                                type="text"
-                                value={currency}
-                                onChange={(e) => setCurrency(e.target.value)}
-                                placeholder="TWD / USD"
-                            />
-                        </div>
                     </div>
 
                     <button type="submit" className="submit-btn" style={{ background: 'var(--primary)' }}>
