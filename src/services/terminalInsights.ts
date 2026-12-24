@@ -1,5 +1,52 @@
 import { consumeLastWorkerStatus, fetchTextWithFallback, fetchViaProxy } from './proxy';
-import { inferTerminalMarket, toChartQuerySymbol } from './terminalData';
+import { fetchTerminalCandles, inferTerminalMarket, toChartQuerySymbol } from './terminalData';
+import {
+    buildRelatedSymbols,
+    computeDividendSummary,
+    computePerformanceMetrics,
+    computeSeasonalsData,
+    parseTradingViewProfileHtml,
+    parseTradingViewScannerData,
+    TV_SCANNER_FIELDS,
+    type AnalystRatingData,
+    type CompanyProfileData,
+    type CryptoOverviewMetrics,
+    type DividendOverviewData,
+    type DividendPayoutPoint,
+    type EmployeesOverviewData,
+    type EpsPeriodPoint,
+    type EtfOverviewMetrics,
+    type ExtendedFinancialRatios,
+    type PerformanceMetric,
+    type RelatedSymbolItem,
+    type SeasonalsOverviewData,
+    type UpcomingEarningsData,
+} from '../utils/terminalOverviewAnalytics';
+import {
+    computeTechnicalSummary,
+    resampleDailyToWeekly,
+    type OhlcvBar,
+    type TechnicalSummary,
+    type TechnicalTimeframe,
+} from '../utils/terminalTechnicalRating';
+
+export type {
+    AnalystRatingData,
+    CompanyProfileData,
+    CryptoOverviewMetrics,
+    DividendOverviewData,
+    DividendPayoutPoint,
+    EmployeesOverviewData,
+    EpsPeriodPoint,
+    EtfOverviewMetrics,
+    ExtendedFinancialRatios,
+    PerformanceMetric,
+    RelatedSymbolItem,
+    SeasonalsOverviewData,
+    TechnicalSummary,
+    TechnicalTimeframe,
+    UpcomingEarningsData,
+};
 
 export type AssetKind = 'equity' | 'etf' | 'index' | 'crypto';
 
@@ -71,6 +118,21 @@ export interface StockOverviewData {
     // Earnings charts
     annualEarnings: FinancialPeriodPoint[];
     quarterlyEarnings: FinancialPeriodPoint[];
+    // Extended TradingView-style Overview modules (1-12)
+    performance?: PerformanceMetric[];
+    technicals?: Partial<Record<TechnicalTimeframe, TechnicalSummary>>;
+    analystRating?: AnalystRatingData | null;
+    upcomingEarnings?: UpcomingEarningsData | null;
+    epsHistory?: EpsPeriodPoint[];
+    dividends?: DividendOverviewData | null;
+    seasonals?: SeasonalsOverviewData | null;
+    companyProfile?: CompanyProfileData | null;
+    employees?: EmployeesOverviewData | null;
+    relatedSymbols?: RelatedSymbolItem[];
+    etfMetrics?: EtfOverviewMetrics | null;
+    cryptoMetrics?: CryptoOverviewMetrics | null;
+    extendedRatios?: ExtendedFinancialRatios | null;
+    priceHistory1Y?: Array<{ date: string; close: number }>;
     fetchedAt: number;
 }
 
@@ -90,6 +152,13 @@ export interface FundamentalsParsedResult {
     fiscalYearEnd?: string;
     annualEarnings: FinancialPeriodPoint[];
     quarterlyEarnings: FinancialPeriodPoint[];
+    epsHistory?: EpsPeriodPoint[];
+    totalCash?: number | null;
+    totalDebt?: number | null;
+    stockholdersEquity?: number | null;
+    totalAssets?: number | null;
+    currentAssets?: number | null;
+    currentLiabilities?: number | null;
 }
 
 export const OVERVIEW_CACHE_TTL_MS = 30 * 60_000;
@@ -868,6 +937,23 @@ export function parseFundamentalsTimeseries(json: any, fallbackCurrency = 'USD')
     const qShares = extractSeriesEntries(resultArr, 'quarterlyOrdinarySharesNumber');
     const aShares = extractSeriesEntries(resultArr, 'annualOrdinarySharesNumber');
 
+    const qDilutedEps = extractSeriesEntries(resultArr, 'quarterlyDilutedEPS');
+    const qBasicEps = extractSeriesEntries(resultArr, 'quarterlyBasicEPS');
+    const epsSeries = qDilutedEps.length > 0 ? qDilutedEps : qBasicEps;
+
+    const qDebt = extractSeriesEntries(resultArr, 'quarterlyTotalDebt');
+    const aDebt = extractSeriesEntries(resultArr, 'annualTotalDebt');
+    const qCash = extractSeriesEntries(resultArr, 'quarterlyCashAndCashEquivalents');
+    const aCash = extractSeriesEntries(resultArr, 'annualCashAndCashEquivalents');
+    const qEquity = extractSeriesEntries(resultArr, 'quarterlyStockholdersEquity');
+    const aEquity = extractSeriesEntries(resultArr, 'annualStockholdersEquity');
+    const qAssets = extractSeriesEntries(resultArr, 'quarterlyTotalAssets');
+    const aAssets = extractSeriesEntries(resultArr, 'annualTotalAssets');
+    const qCurrAssets = extractSeriesEntries(resultArr, 'quarterlyCurrentAssets');
+    const aCurrAssets = extractSeriesEntries(resultArr, 'annualCurrentAssets');
+    const qCurrLiab = extractSeriesEntries(resultArr, 'quarterlyCurrentLiabilities');
+    const aCurrLiab = extractSeriesEntries(resultArr, 'annualCurrentLiabilities');
+
     const latestOf = (arr: RawSeriesEntry[]): RawSeriesEntry | null => (arr.length > 0 ? arr[arr.length - 1] : null);
 
     const detectedCurrency =
@@ -881,6 +967,15 @@ export function parseFundamentalsTimeseries(json: any, fallbackCurrency = 'USD')
     const latestTrailingDiv = latestOf(trailingDiv);
     const latestAnnualRev = latestOf(annualRevAlt);
     const latestAnnualNet = latestOf(annualNet);
+
+    const epsHistory: EpsPeriodPoint[] = epsSeries.slice(-6).map((entry) => ({
+        asOfDate: entry.asOfDate,
+        label: formatQuarterlyLabel(entry.asOfDate),
+        actualEps: finiteOrNull(entry.raw),
+        estimateEps: null,
+        surprisePct: null,
+        currency: entry.currency || detectedCurrency || fallbackCurrency,
+    }));
 
     return {
         currency: detectedCurrency || fallbackCurrency,
@@ -898,6 +993,13 @@ export function parseFundamentalsTimeseries(json: any, fallbackCurrency = 'USD')
         fiscalYearEnd: latestAnnualRev?.asOfDate ?? latestAnnualNet?.asOfDate,
         annualEarnings: buildEarningsSeries(annualRevAlt, annualNet, 'annual', 4, detectedCurrency || fallbackCurrency),
         quarterlyEarnings: buildEarningsSeries(quarterlyRevAlt, quarterlyNet, 'quarterly', 5, detectedCurrency || fallbackCurrency),
+        epsHistory,
+        totalCash: finiteOrNull(latestOf(qCash)?.raw ?? latestOf(aCash)?.raw),
+        totalDebt: finiteOrNull(latestOf(qDebt)?.raw ?? latestOf(aDebt)?.raw),
+        stockholdersEquity: finiteOrNull(latestOf(qEquity)?.raw ?? latestOf(aEquity)?.raw),
+        totalAssets: finiteOrNull(latestOf(qAssets)?.raw ?? latestOf(aAssets)?.raw),
+        currentAssets: finiteOrNull(latestOf(qCurrAssets)?.raw ?? latestOf(aCurrAssets)?.raw),
+        currentLiabilities: finiteOrNull(latestOf(qCurrLiab)?.raw ?? latestOf(aCurrLiab)?.raw),
     };
 }
 
@@ -949,10 +1051,12 @@ async function fetchTextViaProxy(
     url: string,
     timeoutMs = REQUEST_TIMEOUT_MS,
     fallbackTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS,
+    options?: { fallbackOnWorker403?: boolean },
 ): Promise<string | null> {
     const { text } = await fetchTextWithFallback(url, {
         timeoutMs,
         fallbackTimeoutMs,
+        ...(options?.fallbackOnWorker403 ? { fallbackOnWorker403: true } : {}),
         workerFetch: async (targetUrl, ms) => {
             const response = await fetchViaProxy(targetUrl, ms);
             if (response) return { response, status: response.status };
@@ -967,8 +1071,9 @@ async function fetchJsonViaProxy(
     url: string,
     timeoutMs = REQUEST_TIMEOUT_MS,
     fallbackTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS,
+    options?: { fallbackOnWorker403?: boolean },
 ): Promise<any | null> {
-    const text = await fetchTextViaProxy(url, timeoutMs, fallbackTimeoutMs);
+    const text = await fetchTextViaProxy(url, timeoutMs, fallbackTimeoutMs, options);
     if (!text) return null;
     try {
         return JSON.parse(text);
@@ -1014,7 +1119,9 @@ function resolveExchangeLabel(symbol: string, exchDisp?: string, metaExchangeNam
 function extractChartSeries(chartJson: any): {
     meta: any;
     series: Array<{ date: string; close: number }>;
+    ohlcv: OhlcvBar[];
     volumes: number[];
+    dividends: DividendPayoutPoint[];
     high52w: number | null;
     low52w: number | null;
     trailingDividendPerShare: number | null;
@@ -1024,18 +1131,25 @@ function extractChartSeries(chartJson: any): {
     const meta = result.meta || {};
     const tsList = Array.isArray(result.timestamp) ? result.timestamp : [];
     const q = result.indicators?.quote?.[0] || {};
+    const opens = Array.isArray(q.open) ? q.open : [];
     const closes = Array.isArray(q.close) ? q.close : [];
     const highs = Array.isArray(q.high) ? q.high : [];
     const lows = Array.isArray(q.low) ? q.low : [];
     const vols = Array.isArray(q.volume) ? q.volume : [];
 
+    const validTimestamps = tsList.filter((t: unknown): t is number => typeof t === 'number' && Number.isFinite(t));
+    const latestTs = validTimestamps.length > 0 ? Math.max(...validTimestamps) : Math.floor(Date.now() / 1000);
+    const cutoff365 = latestTs - 365 * 86_400;
+
     const series: Array<{ date: string; close: number }> = [];
+    const ohlcv: OhlcvBar[] = [];
     const volumes: number[] = [];
     let derivedHigh: number | null = null;
     let derivedLow: number | null = null;
 
     for (let i = 0; i < tsList.length; i++) {
         const ts = tsList[i];
+        const o = opens[i];
         const c = closes[i];
         const h = highs[i];
         const l = lows[i];
@@ -1044,32 +1158,59 @@ function extractChartSeries(chartJson: any): {
         if (typeof ts === 'number' && Number.isFinite(ts) && typeof c === 'number' && Number.isFinite(c) && c > 0) {
             const date = new Date(ts * 1000).toISOString().slice(0, 10);
             series.push({ date, close: c });
+            const safeOpen = typeof o === 'number' && Number.isFinite(o) && o > 0 ? o : c;
+            const safeHigh = typeof h === 'number' && Number.isFinite(h) && h > 0 ? Math.max(h, safeOpen, c) : Math.max(safeOpen, c);
+            const safeLow = typeof l === 'number' && Number.isFinite(l) && l > 0 ? Math.min(l, safeOpen, c) : Math.min(safeOpen, c);
+            const safeVol = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+            ohlcv.push({
+                timestampSec: ts,
+                date,
+                open: safeOpen,
+                high: safeHigh,
+                low: safeLow,
+                close: c,
+                volume: safeVol,
+            });
         }
-        if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
-            derivedHigh = derivedHigh === null ? h : Math.max(derivedHigh, h);
-        }
-        if (typeof l === 'number' && Number.isFinite(l) && l > 0) {
-            derivedLow = derivedLow === null ? l : Math.min(derivedLow, l);
+        if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff365) {
+            if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
+                derivedHigh = derivedHigh === null ? h : Math.max(derivedHigh, h);
+            }
+            if (typeof l === 'number' && Number.isFinite(l) && l > 0) {
+                derivedLow = derivedLow === null ? l : Math.min(derivedLow, l);
+            }
         }
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
             volumes.push(v);
         }
     }
 
-    let trailingDividendPerShare: number | null = null;
+    const dividends: DividendPayoutPoint[] = [];
+    const divByDate = new Map<string, DividendPayoutPoint>();
     const rawDivs = result.events?.dividends;
     if (rawDivs && typeof rawDivs === 'object') {
-        const divSum = Object.values(rawDivs).reduce<number>((sum, item: any) => {
+        for (const item of Object.values(rawDivs) as Array<{ amount?: number; date?: number }>) {
             const amt = item?.amount;
-            return typeof amt === 'number' && Number.isFinite(amt) && amt > 0 ? sum + amt : sum;
-        }, 0);
-        if (divSum > 0) trailingDividendPerShare = divSum;
+            const dateSec = item?.date;
+            if (typeof amt === 'number' && Number.isFinite(amt) && amt > 0 && typeof dateSec === 'number' && Number.isFinite(dateSec)) {
+                const dateStr = new Date(dateSec * 1000).toISOString().slice(0, 10);
+                divByDate.set(dateStr, { date: dateStr, timestampSec: dateSec, amount: amt });
+            }
+        }
+        dividends.push(...Array.from(divByDate.values()).sort((a, b) => a.timestampSec - b.timestampSec));
     }
+
+    const trailingDivSum = dividends
+        .filter((d) => d.timestampSec >= cutoff365 && d.timestampSec <= latestTs + 86_400)
+        .reduce((sum, d) => sum + d.amount, 0);
+    const trailingDividendPerShare = trailingDivSum > 0 ? trailingDivSum : null;
 
     return {
         meta,
         series,
+        ohlcv,
         volumes,
+        dividends,
         high52w: positiveOrNull(meta.fiftyTwoWeekHigh) ?? derivedHigh,
         low52w: positiveOrNull(meta.fiftyTwoWeekLow) ?? derivedLow,
         trailingDividendPerShare,
@@ -1988,12 +2129,77 @@ export function prefetchNewsArticle(item: StockNewsItem, language: 'zh' | 'en' =
     void fetchNewsArticle(item, language).catch(() => {});
 }
 
+export async function fetchOverviewTechnicalsForTimeframe(
+    rawSymbol: string,
+    timeframe: TechnicalTimeframe,
+): Promise<TechnicalSummary | null> {
+    const sym = toChartQuerySymbol(rawSymbol);
+    if (!sym) return null;
+    if (timeframe !== '15m' && timeframe !== '60m') return null;
+    try {
+        const result = await fetchTerminalCandles(sym, timeframe);
+        const ohlcv: OhlcvBar[] = result.bars.map((b) => ({
+            timestampSec: b.timestamp,
+            date: b.time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+        }));
+        return computeTechnicalSummary(ohlcv, timeframe);
+    } catch {
+        return null;
+    }
+}
+
+function mergeTechnicalSummary(
+    computed: TechnicalSummary | undefined,
+    tvNative: TechnicalSummary | undefined,
+): TechnicalSummary | undefined {
+    if (!tvNative) return computed;
+    if (!computed) return tvNative;
+    return {
+        timeframe: computed.timeframe,
+        summary: {
+            ...tvNative.summary,
+            buy: computed.summary.buy,
+            neutral: computed.summary.neutral,
+            sell: computed.summary.sell,
+        },
+        oscillators: {
+            ...computed.oscillators,
+            score: tvNative.oscillators.score,
+            label: tvNative.oscillators.label,
+        },
+        movingAverages: {
+            ...computed.movingAverages,
+            score: tvNative.movingAverages.score,
+            label: tvNative.movingAverages.label,
+        },
+        source: 'tradingview',
+    };
+}
+
+function mergeDividendPayouts(
+    primary: DividendPayoutPoint[],
+    extra: DividendPayoutPoint[],
+): DividendPayoutPoint[] {
+    const map = new Map<string, DividendPayoutPoint>();
+    for (const p of primary) map.set(p.date, p);
+    for (const p of extra) {
+        if (!map.has(p.date)) map.set(p.date, p);
+    }
+    return Array.from(map.values()).sort((a, b) => a.timestampSec - b.timestampSec);
+}
+
 export async function fetchStockOverview(
     rawSymbol: string,
     options?: {
         language?: 'zh' | 'en';
         currentPrice?: number | null;
         forceRefresh?: boolean;
+        onPartial?: (data: StockOverviewData) => void;
     },
 ): Promise<StockOverviewData> {
     const sym = toChartQuerySymbol(rawSymbol);
@@ -2038,12 +2244,28 @@ export async function fetchStockOverview(
         'annualCashDividendsPaid',
         'trailingCashDividendsPaid',
         'annualPeRatio',
+        'annualBasicEPS',
+        'quarterlyBasicEPS',
+        'annualDilutedEPS',
+        'quarterlyDilutedEPS',
+        'quarterlyTotalDebt',
+        'annualTotalDebt',
+        'quarterlyCashAndCashEquivalents',
+        'annualCashAndCashEquivalents',
+        'quarterlyStockholdersEquity',
+        'annualStockholdersEquity',
+        'quarterlyTotalAssets',
+        'annualTotalAssets',
+        'quarterlyCurrentAssets',
+        'annualCurrentAssets',
+        'quarterlyCurrentLiabilities',
+        'annualCurrentLiabilities',
     ].join(',');
 
     const langParam = language === 'zh' ? 'zh-Hant-TW' : 'en-US';
     const regionParam = language === 'zh' ? 'TW' : 'US';
 
-    const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${encSym}?interval=1d&range=1y&events=div`;
+    const chartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${encSym}?interval=1d&range=5y&events=div,split`;
     const searchUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encSym}&newsCount=0&quotesCount=1&lang=${langParam}&region=${regionParam}&enableFuzzyQuery=false`;
     const timeseriesUrl = `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encSym}?symbol=${encSym}&type=${tsTypes}&period1=${period1}&period2=${period2}`;
 
@@ -2083,8 +2305,12 @@ export async function fetchStockOverview(
         ? chartMeta.currency.trim().toUpperCase()
         : defaultCurrency;
 
-    const lastSeriesClose = chartParsed && chartParsed.series.length > 0
-        ? chartParsed.series[chartParsed.series.length - 1].close
+    const dailySeries = chartParsed?.series ?? [];
+    const dailyOhlcv = chartParsed?.ohlcv ?? [];
+    const dailySeries1Y = dailySeries.slice(-260);
+
+    const lastSeriesClose = dailySeries.length > 0
+        ? dailySeries[dailySeries.length - 1].close
         : null;
     const currentPrice = positiveOrNull(options?.currentPrice)
         ?? positiveOrNull(chartMeta.regularMarketPrice)
@@ -2096,8 +2322,8 @@ export async function fetchStockOverview(
             : null);
     const avgVolume30d = chartParsed ? computeAvgVolume30D(chartParsed.volumes) : null;
 
-    const beta1y = chartParsed && benchSeries.length >= 20 && sym !== benchmarkSym && assetKind !== 'crypto'
-        ? computeBeta1Y(chartParsed.series, benchSeries)
+    const beta1y = dailySeries1Y.length >= 21 && benchSeries.length >= 20 && sym !== benchmarkSym && assetKind !== 'crypto'
+        ? computeBeta1Y(dailySeries1Y, benchSeries)
         : null;
 
     const fundamentals = isEquity && tsJson
@@ -2154,13 +2380,56 @@ export async function fetchStockOverview(
             ? (operatingIncomeFy / revenueFy) * 100
             : null;
 
-    const overview: StockOverviewData = {
+    const resolvedSector = typeof searchQuote?.sectorDisp === 'string' && searchQuote.sectorDisp
+        ? searchQuote.sectorDisp
+        : undefined;
+    const resolvedIndustry = typeof searchQuote?.industryDisp === 'string' && searchQuote.industryDisp
+        ? searchQuote.industryDisp
+        : undefined;
+
+    const coreTechnicals: Partial<Record<TechnicalTimeframe, TechnicalSummary>> = {};
+    const dailyTech = computeTechnicalSummary(dailyOhlcv, '1d');
+    if (dailyTech) coreTechnicals['1d'] = dailyTech;
+    const weeklyTech = computeTechnicalSummary(resampleDailyToWeekly(dailyOhlcv), '1wk');
+    if (weeklyTech) coreTechnicals['1wk'] = weeklyTech;
+
+    const corePerformance = computePerformanceMetrics(dailySeries, [], currentPrice);
+    const coreDividends = assetKind !== 'crypto' && assetKind !== 'index'
+        ? computeDividendSummary(
+            chartParsed?.dividends ?? [],
+            dailySeries,
+            currentPrice,
+            basicEpsTtm,
+            fundamentals?.currency || currency,
+            { dividendYieldPct },
+        )
+        : null;
+
+    const equityBase = fundamentals?.stockholdersEquity ?? null;
+    const assetsBase = fundamentals?.totalAssets ?? null;
+    const debtVal = fundamentals?.totalDebt ?? null;
+    const cashVal = fundamentals?.totalCash ?? null;
+    const currAssetsVal = fundamentals?.currentAssets ?? null;
+    const currLiabVal = fundamentals?.currentLiabilities ?? null;
+    const baseExtendedRatios: ExtendedFinancialRatios | null = isEquity
+        ? {
+            forwardPe: null,
+            roePct: netIncomeTtm !== null && equityBase !== null && equityBase > 0 ? (netIncomeTtm / equityBase) * 100 : null,
+            roaPct: netIncomeTtm !== null && assetsBase !== null && assetsBase > 0 ? (netIncomeTtm / assetsBase) * 100 : null,
+            totalCash: cashVal,
+            totalDebt: debtVal,
+            debtToEquity: debtVal !== null && equityBase !== null && equityBase > 0 ? debtVal / equityBase : null,
+            currentRatio: currAssetsVal !== null && currLiabVal !== null && currLiabVal > 0 ? currAssetsVal / currLiabVal : null,
+        }
+        : null;
+
+    const coreOverview: StockOverviewData = {
         symbol: sym,
         assetKind,
         exchangeLabel: resolveExchangeLabel(sym, searchQuote?.exchDisp, chartMeta.exchangeName),
         currency: fundamentals?.currency || currency,
-        ...(typeof searchQuote?.sectorDisp === 'string' && searchQuote.sectorDisp ? { sector: searchQuote.sectorDisp } : {}),
-        ...(typeof searchQuote?.industryDisp === 'string' && searchQuote.industryDisp ? { industry: searchQuote.industryDisp } : {}),
+        ...(resolvedSector ? { sector: resolvedSector } : {}),
+        ...(resolvedIndustry ? { industry: resolvedIndustry } : {}),
         volume,
         avgVolume30d,
         marketCap: finiteOrNull(marketCap),
@@ -2185,12 +2454,206 @@ export async function fetchStockOverview(
         ...(fundamentals?.fiscalYearEnd ? { fiscalYearEnd: fundamentals.fiscalYearEnd } : {}),
         annualEarnings: isEquity ? (fundamentals?.annualEarnings ?? []) : [],
         quarterlyEarnings: isEquity ? (fundamentals?.quarterlyEarnings ?? []) : [],
+        performance: corePerformance,
+        technicals: coreTechnicals,
+        epsHistory: isEquity ? (fundamentals?.epsHistory ?? []) : [],
+        dividends: coreDividends,
+        relatedSymbols: buildRelatedSymbols(sym, assetKind, null, resolvedSector || resolvedIndustry),
+        extendedRatios: baseExtendedRatios,
+        priceHistory1Y: dailySeries1Y,
+        fetchedAt: Date.now(),
+    };
+
+    options?.onPartial?.(coreOverview);
+
+    // Secondary enrichment batch (monthly max chart, TradingView scanner, Yahoo recommendations, TV profile HTML)
+    const monthlyChartUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${encSym}?interval=1mo&range=max&events=div`;
+    const recsUrl = `https://query2.finance.yahoo.com/v6/finance/recommendationsbysymbol/${encSym}`;
+    const tvSym = resolveTradingViewNewsSymbol(sym, overviewExchange || symbolExchangeCache.get(sym));
+    const tvOrigin = language === 'zh' ? 'https://tw.tradingview.com' : 'https://www.tradingview.com';
+
+    const fetchScanner = async (): Promise<any | null> => {
+        const candidates = tvSym
+            ? [tvSym]
+            : (!sym.startsWith('^') && !sym.endsWith('.TW') && !sym.endsWith('.TWO') && !sym.endsWith('-USD') && !sym.endsWith('-USDT')
+                ? [`NASDAQ:${sym.replace(/-/g, '.')}`, `NYSE:${sym.replace(/-/g, '.')}`]
+                : []);
+        for (const candidate of candidates) {
+            const url = `https://scanner.tradingview.com/symbol?symbol=${encodeURIComponent(candidate)}&fields=${encodeURIComponent(TV_SCANNER_FIELDS)}`;
+            const json = await fetchJsonViaProxy(url, 3_500, 2_000, { fallbackOnWorker403: true });
+            if (json && typeof json === 'object' && !Array.isArray(json) && Object.keys(json).length > 0) {
+                if (!tvSym && candidate.includes(':')) {
+                    symbolExchangeCache.set(sym, candidate.split(':')[0]);
+                }
+                return json;
+            }
+        }
+        return null;
+    };
+
+    const profileTvSym = tvSym || null;
+    const shouldFetchProfileHtml = Boolean(profileTvSym && (assetKind === 'equity' || assetKind === 'etf'));
+    const profileUrl = shouldFetchProfileHtml && profileTvSym
+        ? `${tvOrigin}/symbols/${profileTvSym.replace(':', '-')}/`
+        : null;
+
+    const [monthlyRes, scannerRes, recsRes, profileRes] = await Promise.allSettled([
+        fetchJsonViaProxy(monthlyChartUrl, 4_000, 2_000),
+        fetchScanner(),
+        fetchJsonViaProxy(recsUrl, 3_500, 2_000),
+        profileUrl ? fetchTextViaProxy(profileUrl, 4_000, 2_000, { fallbackOnWorker403: true }) : Promise.resolve(null),
+    ]);
+
+    const monthlyParsed = monthlyRes.status === 'fulfilled' ? extractChartSeries(monthlyRes.value) : null;
+    const scannerParsed = scannerRes.status === 'fulfilled' && scannerRes.value
+        ? parseTradingViewScannerData(scannerRes.value)
+        : null;
+    const recsJson = recsRes.status === 'fulfilled' ? recsRes.value : null;
+    const profileParsed = profileRes.status === 'fulfilled' && profileRes.value
+        ? parseTradingViewProfileHtml(profileRes.value)
+        : null;
+
+    const monthlySeries = monthlyParsed?.series ?? [];
+    const monthlyOhlcv = monthlyParsed?.ohlcv ?? [];
+
+    const enrichedTechnicals: Partial<Record<TechnicalTimeframe, TechnicalSummary>> = { ...coreTechnicals };
+    if (monthlyOhlcv.length >= 15) {
+        const monthlyTech = computeTechnicalSummary(monthlyOhlcv, '1mo');
+        if (monthlyTech) enrichedTechnicals['1mo'] = monthlyTech;
+    }
+    if (scannerParsed?.tvTechnicals) {
+        for (const tf of ['15m', '60m', '1d', '1wk', '1mo'] as TechnicalTimeframe[]) {
+            const merged = mergeTechnicalSummary(enrichedTechnicals[tf], scannerParsed.tvTechnicals[tf]);
+            if (merged) enrichedTechnicals[tf] = merged;
+        }
+    }
+
+    const enrichedPerformance = computePerformanceMetrics(
+        dailySeries,
+        monthlySeries,
+        currentPrice,
+        scannerParsed?.perf,
+    );
+
+    const allDividends = mergeDividendPayouts(
+        chartParsed?.dividends ?? [],
+        monthlyParsed?.dividends ?? [],
+    );
+    const enrichedDividends = assetKind !== 'crypto' && assetKind !== 'index'
+        ? computeDividendSummary(
+            allDividends,
+            monthlySeries.length > 0 ? monthlySeries : dailySeries,
+            currentPrice,
+            basicEpsTtm,
+            fundamentals?.currency || currency,
+            {
+                dividendYieldPct: dividendYieldPct ?? scannerParsed?.dividendYieldPct ?? null,
+                payoutRatioPct: scannerParsed?.payoutRatioPct ?? null,
+            },
+        )
+        : null;
+
+    const seasonals = computeSeasonalsData(monthlySeries);
+
+    const mergedExtendedRatios: ExtendedFinancialRatios | null = isEquity
+        ? {
+            forwardPe: scannerParsed?.extendedRatios.forwardPe ?? baseExtendedRatios?.forwardPe ?? null,
+            roePct: baseExtendedRatios?.roePct ?? scannerParsed?.extendedRatios.roePct ?? null,
+            roaPct: baseExtendedRatios?.roaPct ?? scannerParsed?.extendedRatios.roaPct ?? null,
+            totalCash: baseExtendedRatios?.totalCash ?? null,
+            totalDebt: baseExtendedRatios?.totalDebt ?? null,
+            debtToEquity: baseExtendedRatios?.debtToEquity ?? scannerParsed?.extendedRatios.debtToEquity ?? null,
+            currentRatio: baseExtendedRatios?.currentRatio ?? scannerParsed?.extendedRatios.currentRatio ?? null,
+        }
+        : null;
+
+    const employees: EmployeesOverviewData | null = isEquity && scannerParsed?.employees && scannerParsed.employees > 0
+        ? {
+            count: scannerParsed.employees,
+            revenuePerEmployee: revenueFy !== null && Number.isFinite(revenueFy / scannerParsed.employees)
+                ? revenueFy / scannerParsed.employees
+                : null,
+            netIncomePerEmployee: fundamentals?.netIncomeFy !== null && fundamentals?.netIncomeFy !== undefined
+                && Number.isFinite(fundamentals.netIncomeFy / scannerParsed.employees)
+                ? fundamentals.netIncomeFy / scannerParsed.employees
+                : null,
+        }
+        : null;
+
+    const companyProfile: CompanyProfileData | null = (() => {
+        const merged: CompanyProfileData = {
+            ...(scannerParsed?.profileMeta ?? {}),
+            ...(profileParsed ?? {}),
+        };
+        if (!merged.sector && resolvedSector) merged.sector = resolvedSector;
+        if (!merged.industry && resolvedIndustry) merged.industry = resolvedIndustry;
+        return Object.keys(merged).length > 0 ? merged : null;
+    })();
+
+    const epsHistory: EpsPeriodPoint[] = isEquity ? [...(fundamentals?.epsHistory ?? [])] : [];
+    if (isEquity && scannerParsed?.upcomingEarnings?.lastActualEps !== null && scannerParsed?.upcomingEarnings?.lastActualEps !== undefined) {
+        const ue = scannerParsed.upcomingEarnings;
+        const lastDate = ue.lastReleaseDateMs ? new Date(ue.lastReleaseDateMs).toISOString().slice(0, 10) : '';
+        const est = ue.lastForecastEps;
+        const act = ue.lastActualEps!;
+        const surprisePct = est !== null && est !== 0 && Number.isFinite(((act - est) / Math.abs(est)) * 100)
+            ? ((act - est) / Math.abs(est)) * 100
+            : null;
+        if (epsHistory.length > 0) {
+            const tail = epsHistory[epsHistory.length - 1];
+            epsHistory[epsHistory.length - 1] = {
+                ...tail,
+                actualEps: tail.actualEps ?? act,
+                estimateEps: est,
+                surprisePct,
+            };
+        } else if (lastDate) {
+            epsHistory.push({
+                asOfDate: lastDate,
+                label: lastDate.slice(2, 7),
+                actualEps: act,
+                estimateEps: est,
+                surprisePct,
+                currency: fundamentals?.currency || currency,
+            });
+        }
+    }
+
+    const enrichedMarketCap = isEquity
+        ? (finiteOrNull(marketCap) ?? scannerParsed?.marketCap ?? null)
+        : (assetKind === 'crypto' ? (scannerParsed?.cryptoMetrics?.marketCap ?? scannerParsed?.marketCap ?? null) : null);
+
+    const enrichedOverview: StockOverviewData = {
+        ...coreOverview,
+        ...(companyProfile?.sector && !coreOverview.sector ? { sector: companyProfile.sector } : {}),
+        ...(companyProfile?.industry && !coreOverview.industry ? { industry: companyProfile.industry } : {}),
+        marketCap: enrichedMarketCap,
+        dividendYieldPct: finiteOrNull(dividendYieldPct ?? scannerParsed?.dividendYieldPct ?? null),
+        performance: enrichedPerformance,
+        technicals: enrichedTechnicals,
+        analystRating: isEquity ? (scannerParsed?.analystRating ?? null) : null,
+        upcomingEarnings: isEquity ? (scannerParsed?.upcomingEarnings ?? null) : null,
+        epsHistory,
+        dividends: enrichedDividends,
+        seasonals,
+        companyProfile,
+        employees,
+        relatedSymbols: buildRelatedSymbols(
+            sym,
+            assetKind,
+            recsJson,
+            companyProfile?.sector || companyProfile?.industry || resolvedSector || resolvedIndustry,
+        ),
+        etfMetrics: assetKind === 'etf' ? (scannerParsed?.etfMetrics ?? null) : null,
+        cryptoMetrics: assetKind === 'crypto' ? (scannerParsed?.cryptoMetrics ?? null) : null,
+        extendedRatios: mergedExtendedRatios,
         fetchedAt: Date.now(),
     };
 
     overviewCache.set(cacheKey, {
-        value: overview,
+        value: enrichedOverview,
         expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
     });
-    return overview;
+    options?.onPartial?.(enrichedOverview);
+    return enrichedOverview;
 }

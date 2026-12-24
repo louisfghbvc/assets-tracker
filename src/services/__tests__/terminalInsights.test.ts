@@ -993,4 +993,142 @@ Markdown Content:
         expect(storyFetchCount).toBe(1);
         expect(resolved.paragraphs).toEqual(['Prefetched body paragraph text.']);
     });
+
+    it('enriches overview with 5y/monthly performance, technicals, dividends, seasonals, TV scanner, profile, and peers while scoping 52w/dividends to trailing 1Y', async () => {
+        clearTerminalInsightsCache();
+        const startDailySec = Math.floor(Date.parse('2024-01-01T00:00:00Z') / 1000);
+        const dailyCount = 420; // > 1Y so old high/div must be excluded from 52w & TTM div
+        const dailyTs = Array.from({ length: dailyCount }, (_, i) => startDailySec + i * 86400);
+        const dailyCloses = dailyTs.map((_, i) => 100 + i * 0.25);
+
+        const monthlyTs: number[] = [];
+        const monthlyCloses: number[] = [];
+        let mPrice = 50;
+        for (const year of [2022, 2023, 2024, 2025]) {
+            const maxM = year === 2025 ? 3 : 12;
+            for (let m = 1; m <= maxM; m++) {
+                monthlyTs.push(Math.floor(Date.UTC(year, m - 1, 1) / 1000));
+                mPrice *= 1.02;
+                monthlyCloses.push(mPrice);
+            }
+        }
+
+        const oldDivTs = Math.floor(Date.parse('2024-01-10T00:00:00Z') / 1000); // > 1y before end
+        const recentDivTs = dailyTs[dailyTs.length - 30];
+
+        vi.spyOn(proxy, 'fetchViaProxy').mockImplementation(async (url: string) => {
+            if (url.includes('/chart/NVDA') && url.includes('interval=1d')) {
+                return new Response(JSON.stringify({
+                    chart: {
+                        result: [{
+                            meta: { symbol: 'NVDA', currency: 'USD', exchangeName: 'NMS', regularMarketPrice: dailyCloses[dailyCloses.length - 1], regularMarketVolume: 50_000_000 },
+                            timestamp: dailyTs,
+                            indicators: {
+                                quote: [{
+                                    open: dailyCloses.map((c) => c - 0.5),
+                                    high: dailyCloses.map((c, idx) => (idx === 0 ? 9999 : c + 1)),
+                                    low: dailyCloses.map((c, idx) => (idx === 0 ? 1 : c - 1)),
+                                    close: dailyCloses,
+                                    volume: dailyTs.map(() => 40_000_000),
+                                }],
+                            },
+                            events: {
+                                dividends: {
+                                    old: { date: oldDivTs, amount: 50 },
+                                    recent: { date: recentDivTs, amount: 2 },
+                                },
+                            },
+                        }],
+                    },
+                }), { status: 200 });
+            }
+            if (url.includes('/chart/NVDA') && url.includes('interval=1mo')) {
+                return new Response(JSON.stringify({
+                    chart: {
+                        result: [{
+                            meta: { symbol: 'NVDA', currency: 'USD' },
+                            timestamp: monthlyTs,
+                            indicators: {
+                                quote: [{
+                                    open: monthlyCloses,
+                                    high: monthlyCloses.map((c) => c + 1),
+                                    low: monthlyCloses.map((c) => c - 1),
+                                    close: monthlyCloses,
+                                    volume: monthlyTs.map(() => 100_000_000),
+                                }],
+                            },
+                        }],
+                    },
+                }), { status: 200 });
+            }
+            if (url.includes('/v1/finance/search')) {
+                return new Response(JSON.stringify({
+                    quotes: [{ symbol: 'NVDA', quoteType: 'EQUITY', exchange: 'NMS', exchDisp: 'NASDAQ', sectorDisp: 'Technology', industryDisp: 'Semiconductors' }],
+                }), { status: 200 });
+            }
+            if (url.includes('fundamentals-timeseries')) {
+                return new Response(JSON.stringify({
+                    timeseries: {
+                        result: [
+                            { meta: { type: ['annualOperatingRevenue'] }, annualOperatingRevenue: [{ asOfDate: '2025-01-31', reportedValue: { raw: 100_000_000_000 }, currencyCode: 'USD' }] },
+                            { meta: { type: ['annualNetIncome'] }, annualNetIncome: [{ asOfDate: '2025-01-31', reportedValue: { raw: 50_000_000_000 }, currencyCode: 'USD' }] },
+                            { meta: { type: ['quarterlyDilutedEPS'] }, quarterlyDilutedEPS: [{ asOfDate: '2024-10-31', reportedValue: { raw: 0.81 }, currencyCode: 'USD' }] },
+                        ],
+                    },
+                }), { status: 200 });
+            }
+            if (url.includes('scanner.tradingview.com/symbol')) {
+                return new Response(JSON.stringify({
+                    recommendation_mark: 1.4,
+                    recommendation_buy: 30,
+                    recommendation_over: 10,
+                    recommendation_hold: 5,
+                    price_target_average: 240,
+                    price_target_high: 280,
+                    price_target_low: 190,
+                    earnings_release_next_date: 1799000000,
+                    earnings_per_share_forecast_next_fq: 0.95,
+                    revenue_forecast_next_fq: 44_000_000_000,
+                    earnings_per_share_fq: 0.89,
+                    earnings_per_share_forecast_fq: 0.84,
+                    number_of_employees: 36000,
+                    'Recommend.All': 0.62,
+                    'Recommend.MA': 0.8,
+                    'Recommend.Other': 0.44,
+                    'Recommend.All|60': 0.4,
+                }), { status: 200 });
+            }
+            if (url.includes('recommendationsbysymbol')) {
+                return new Response(JSON.stringify({
+                    finance: { result: [{ recommendedSymbols: [{ symbol: 'AMD' }, { symbol: 'AVGO' }, { symbol: 'NVDA' }] }] },
+                }), { status: 200 });
+            }
+            if (url.includes('tradingview.com/symbols/NASDAQ-NVDA/')) {
+                return new Response(
+                    '<html><script type="application/ld+json">{"@type":"Corporation","description":"NVIDIA Corporation builds accelerated computing GPUs and AI platforms worldwide.","url":"https://www.nvidia.com"}</script></html>',
+                    { status: 200 },
+                );
+            }
+            return null;
+        });
+
+        const overview = await fetchStockOverview('NVDA', { language: 'en', forceRefresh: true });
+        expect(overview.fiftyTwoWeekHigh).toBeLessThan(1000);
+        expect(overview.trailingDividendPerShare).toBe(2);
+
+        expect(overview.performance?.some((p) => p.key === '1Y' && p.returnPct !== null)).toBe(true);
+        expect(overview.technicals?.['1d']?.source).toBe('tradingview');
+        expect(overview.technicals?.['1d']?.movingAverages.indicators.length).toBeGreaterThan(0);
+        expect(overview.technicals?.['60m']?.source).toBe('tradingview');
+        expect(overview.analystRating?.totalAnalysts).toBe(45);
+        expect(overview.upcomingEarnings?.epsEstimate).toBe(0.95);
+        expect(overview.epsHistory?.[0].estimateEps).toBe(0.84);
+        expect(overview.dividends?.annualPayouts.length).toBeGreaterThanOrEqual(1);
+        expect(overview.seasonals?.monthlyStats).toHaveLength(12);
+        expect(overview.employees?.count).toBe(36000);
+        expect(overview.employees?.revenuePerEmployee).toBeCloseTo(100_000_000_000 / 36000, 0);
+        expect(overview.companyProfile?.description).toContain('NVIDIA Corporation');
+        expect(overview.relatedSymbols?.some((r) => r.symbol === 'AMD')).toBe(true);
+        expect(overview.relatedSymbols?.some((r) => r.symbol === 'NVDA')).toBe(false);
+    });
 });

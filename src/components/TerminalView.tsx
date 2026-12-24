@@ -763,6 +763,11 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     language,
                     currentPrice: displayedRegularPrice,
                     forceRefresh,
+                    onPartial: (partialData) => {
+                        if (cancelled) return;
+                        setOverviewData(partialData);
+                        setOverviewLoading(false);
+                    },
                 })
                     .then((data) => {
                         if (cancelled) return;
@@ -1218,11 +1223,14 @@ export const TerminalView: FC<TerminalViewProps> = ({
                     loading={overviewLoading}
                     error={overviewError}
                     latestNews={newsItems[0] ?? null}
+                    newsItems={newsItems}
                     newsLoading={newsLoading}
                     livePrice={displayedRegularPrice}
+                    colorScheme={colorScheme}
                     language={language}
                     onOpenNewsTab={() => setActiveSubView('news')}
                     onSelectNews={(item) => setSelectedNewsItem(item)}
+                    onSelectSymbol={(sym) => selectSymbol(sym)}
                     onRetry={handleRefreshInsights}
                 />
             )}

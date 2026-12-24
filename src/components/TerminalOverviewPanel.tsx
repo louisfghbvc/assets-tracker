@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useState, type FC } from 'react';
-import { ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import { Calendar, ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import type { MarketColorScheme } from './AnnualHeatmap';
+import {
+    AnalystForecastCard,
+    CompanyProfileCard,
+    DividendsCard,
+    OverviewNewsPreviewCard,
+    PerformanceCard,
+    RelatedSymbolsCard,
+    SeasonalsCard,
+    TechnicalsGaugeCard,
+} from './TerminalOverviewCards';
 import {
     formatBannerNewsTimestamp,
     formatCompactMetric,
@@ -15,11 +26,14 @@ export interface TerminalOverviewPanelProps {
     loading: boolean;
     error: string | null;
     latestNews: StockNewsItem | null;
+    newsItems?: StockNewsItem[];
     newsLoading: boolean;
     livePrice: number | null;
+    colorScheme?: MarketColorScheme;
     language: Language;
     onOpenNewsTab: () => void;
     onSelectNews?: (item: StockNewsItem) => void;
+    onSelectSymbol?: (symbol: string) => void;
     onRetry: () => void;
 }
 
@@ -59,25 +73,31 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
     loading,
     error,
     latestNews,
+    newsItems,
     newsLoading,
     livePrice,
+    colorScheme = 'intl',
     language,
     onOpenNewsTab,
     onSelectNews,
+    onSelectSymbol,
     onRetry,
 }) => {
     const t = translations[language];
     const [showMoreFinancials, setShowMoreFinancials] = useState(false);
-    const [earningsMode, setEarningsMode] = useState<'annual' | 'quarterly'>('annual');
+    const [earningsMode, setEarningsMode] = useState<'annual' | 'quarterly' | 'eps'>('annual');
     const [selectedPeriodIndex, setSelectedPeriodIndex] = useState<number | null>(null);
+    const [selectedEpsIdx, setSelectedEpsIdx] = useState<number | null>(null);
 
     useEffect(() => {
         setShowMoreFinancials(false);
         setSelectedPeriodIndex(null);
+        setSelectedEpsIdx(null);
     }, [symbol]);
 
     useEffect(() => {
         setSelectedPeriodIndex(null);
+        setSelectedEpsIdx(null);
     }, [earningsMode]);
 
     const effectiveStats = useMemo(() => {
@@ -182,6 +202,64 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                 label: t.terminalStatDividendYield,
                 value: formatPercentMetric(effectiveStats.dividendYieldPct),
             });
+            if (overview.etfMetrics?.aum != null) {
+                rows.push({
+                    key: 'aum',
+                    label: t.terminalStatAum,
+                    value: formatCompactMetric(overview.etfMetrics.aum, cur),
+                });
+            }
+            if (overview.etfMetrics?.expenseRatioPct != null) {
+                rows.push({
+                    key: 'expenseRatio',
+                    label: t.terminalStatExpenseRatio,
+                    value: formatPercentMetric(overview.etfMetrics.expenseRatioPct),
+                });
+            }
+            if (overview.etfMetrics?.nav != null) {
+                rows.push({
+                    key: 'nav',
+                    label: t.terminalStatNav,
+                    value: formatPriceMetric(overview.etfMetrics.nav, cur),
+                });
+            }
+        }
+        if (overview.assetKind === 'crypto' && overview.cryptoMetrics) {
+            if (overview.cryptoMetrics.marketCap != null) {
+                rows.push({
+                    key: 'marketCap',
+                    label: t.terminalStatMarketCap,
+                    value: formatCompactMetric(overview.cryptoMetrics.marketCap, cur),
+                });
+            }
+            if (overview.cryptoMetrics.circulatingSupply != null) {
+                rows.push({
+                    key: 'circSupply',
+                    label: t.terminalStatCircSupply,
+                    value: formatCompactMetric(overview.cryptoMetrics.circulatingSupply),
+                });
+            }
+            if (overview.cryptoMetrics.totalSupply != null) {
+                rows.push({
+                    key: 'totalSupply',
+                    label: t.terminalStatTotalSupply,
+                    value: formatCompactMetric(overview.cryptoMetrics.totalSupply),
+                });
+            }
+            if (overview.cryptoMetrics.maxSupply != null) {
+                rows.push({
+                    key: 'maxSupply',
+                    label: t.terminalStatMaxSupply,
+                    value: formatCompactMetric(overview.cryptoMetrics.maxSupply),
+                });
+            }
+            if (overview.cryptoMetrics.fdv != null) {
+                rows.push({
+                    key: 'fdv',
+                    label: t.terminalStatFdv,
+                    value: formatCompactMetric(overview.cryptoMetrics.fdv, cur),
+                });
+            }
         }
         if (overview.assetKind !== 'crypto' && overview.beta1y !== null) {
             rows.push({
@@ -202,19 +280,55 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
 
     const hasAnnual = (overview?.annualEarnings.length ?? 0) > 0;
     const hasQuarterly = (overview?.quarterlyEarnings.length ?? 0) > 0;
-    const activeEarningsMode: 'annual' | 'quarterly' =
-        earningsMode === 'annual' && !hasAnnual && hasQuarterly
-            ? 'quarterly'
-            : earningsMode === 'quarterly' && !hasQuarterly && hasAnnual
-                ? 'annual'
-                : earningsMode;
+    const hasEps = (overview?.epsHistory?.length ?? 0) > 0;
+    const activeEarningsMode: 'annual' | 'quarterly' | 'eps' =
+        earningsMode === 'eps' && hasEps
+            ? 'eps'
+            : earningsMode === 'annual' && !hasAnnual && hasQuarterly
+                ? 'quarterly'
+                : earningsMode === 'quarterly' && !hasQuarterly && hasAnnual
+                    ? 'annual'
+                    : earningsMode === 'eps'
+                        ? (hasAnnual ? 'annual' : 'quarterly')
+                        : earningsMode;
 
     const earningsSeries: FinancialPeriodPoint[] = useMemo(() => {
         if (!overview || overview.assetKind !== 'equity') return [];
-        const preferred = activeEarningsMode === 'annual' ? overview.annualEarnings : overview.quarterlyEarnings;
+        const preferred = activeEarningsMode === 'quarterly' ? overview.quarterlyEarnings : overview.annualEarnings;
         if (preferred.length > 0) return preferred;
-        return activeEarningsMode === 'annual' ? overview.quarterlyEarnings : overview.annualEarnings;
+        return activeEarningsMode === 'quarterly' ? overview.annualEarnings : overview.quarterlyEarnings;
     }, [overview, activeEarningsMode]);
+
+    const epsSeries = useMemo(() => (overview?.assetKind === 'equity' ? (overview.epsHistory ?? []) : []), [overview]);
+    const activeEpsIndex = epsSeries.length > 0 ? Math.min(selectedEpsIdx ?? (epsSeries.length - 1), epsSeries.length - 1) : -1;
+    const activeEps = activeEpsIndex >= 0 ? epsSeries[activeEpsIndex] : null;
+
+    const hasPerf = Boolean(overview?.performance?.some((p) => p.returnPct !== null));
+    const hasTech = Boolean(overview?.technicals && Object.keys(overview.technicals).length > 0);
+    const hasForecast = Boolean(overview?.assetKind === 'equity' && overview.analystRating);
+    const hasEarningsCard = Boolean(
+        overview?.assetKind === 'equity'
+        && (hasAnnual || hasQuarterly || hasEps || overview.upcomingEarnings),
+    );
+    const hasDividends = Boolean(overview?.dividends);
+    const hasSeasonals = Boolean(overview?.seasonals);
+    const hasAbout = Boolean(overview?.companyProfile || overview?.employees);
+    const hasRelated = Boolean(overview?.relatedSymbols && overview.relatedSymbols.length > 0 && onSelectSymbol);
+
+    const jumpItems = useMemo(() => {
+        const list: Array<{ id: string; label: string }> = [
+            { id: 'overview-sec-stats', label: t.terminalJumpStats },
+        ];
+        if (hasPerf) list.push({ id: 'overview-sec-perf', label: t.terminalJumpPerf });
+        if (hasTech) list.push({ id: 'overview-sec-tech', label: t.terminalJumpTech });
+        if (hasForecast) list.push({ id: 'overview-sec-forecast', label: t.terminalJumpForecast });
+        if (hasEarningsCard) list.push({ id: 'overview-sec-earnings', label: t.terminalJumpEarnings });
+        if (hasDividends) list.push({ id: 'overview-sec-dividends', label: t.terminalJumpDividends });
+        if (hasSeasonals) list.push({ id: 'overview-sec-seasonals', label: t.terminalJumpSeasonals });
+        if (hasAbout) list.push({ id: 'overview-sec-about', label: t.terminalJumpAbout });
+        if (hasRelated) list.push({ id: 'overview-sec-related', label: t.terminalJumpRelated });
+        return list;
+    }, [t, hasPerf, hasTech, hasForecast, hasEarningsCard, hasDividends, hasSeasonals, hasAbout, hasRelated]);
     const activePeriodIdx = earningsSeries.length === 0
         ? -1
         : Math.min(
@@ -344,8 +458,26 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
 
             {overview && (
                 <>
+                    {/* Section Quick Jump Strip */}
+                    {jumpItems.length > 2 && (
+                        <nav className="overview-jump-strip" aria-label={t.terminalSubViewOverview}>
+                            {jumpItems.map((item) => (
+                                <button
+                                    key={item.id}
+                                    type="button"
+                                    className="overview-chip-btn"
+                                    onClick={() => {
+                                        document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                    }}
+                                >
+                                    {item.label}
+                                </button>
+                            ))}
+                        </nav>
+                    )}
+
                     {/* Key Statistics Section */}
-                    <section className="overview-section-card" data-testid="terminal-key-stats">
+                    <section id="overview-sec-stats" className="overview-section-card" data-testid="terminal-key-stats">
                         <div className="overview-card-header">
                             <h3>{t.terminalKeyStats}</h3>
                             {(overview.sector || overview.industry) && (
@@ -442,15 +574,101 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                                 </span>
                                             </div>
                                         )}
+                                        {overview.extendedRatios?.forwardPe != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-forwardPe">
+                                                <span className="overview-stat-label">{t.terminalStatForwardPe}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatRatioMetric(overview.extendedRatios.forwardPe)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.roePct != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-roe">
+                                                <span className="overview-stat-label">{t.terminalStatRoe}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatPercentMetric(overview.extendedRatios.roePct)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.roaPct != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-roa">
+                                                <span className="overview-stat-label">{t.terminalStatRoa}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatPercentMetric(overview.extendedRatios.roaPct)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.totalCash != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-totalCash">
+                                                <span className="overview-stat-label">{t.terminalStatTotalCash}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatCompactMetric(overview.extendedRatios.totalCash, overview.currency)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.totalDebt != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-totalDebt">
+                                                <span className="overview-stat-label">{t.terminalStatTotalDebt}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatCompactMetric(overview.extendedRatios.totalDebt, overview.currency)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.debtToEquity != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-debtToEquity">
+                                                <span className="overview-stat-label">{t.terminalStatDebtToEquity}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatRatioMetric(overview.extendedRatios.debtToEquity)}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {overview.extendedRatios?.currentRatio != null && (
+                                            <div className="overview-stat-row" data-testid="stat-row-currentRatio">
+                                                <span className="overview-stat-label">{t.terminalStatCurrentRatio}</span>
+                                                <span className="overview-stat-value">
+                                                    {formatRatioMetric(overview.extendedRatios.currentRatio)}
+                                                </span>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                             </div>
                         )}
                     </section>
 
-                    {/* Earnings Annual / Quarterly Section */}
-                    {overview.assetKind === 'equity' && (hasAnnual || hasQuarterly) && chartGeometry && (
-                        <section className="overview-section-card" data-testid="terminal-earnings-section">
+                    {/* 4. Performance (1W - ALL) */}
+                    {overview.performance && (
+                        <PerformanceCard
+                            items={overview.performance}
+                            colorScheme={colorScheme}
+                            language={language}
+                        />
+                    )}
+
+                    {/* 5. Technicals (Speedometer Gauge + 26 Indicators) */}
+                    {overview.technicals && Object.keys(overview.technicals).length > 0 && (
+                        <TechnicalsGaugeCard
+                            symbol={symbol}
+                            technicals={overview.technicals}
+                            language={language}
+                        />
+                    )}
+
+                    {/* 8. Analyst Rating & 1Y Price Target Forecast */}
+                    {overview.assetKind === 'equity' && overview.analystRating && (
+                        <AnalystForecastCard
+                            rating={overview.analystRating}
+                            priceHistory1Y={overview.priceHistory1Y}
+                            currentPrice={effectiveStats?.activePrice ?? overview.currentPrice}
+                            currency={overview.currency}
+                            colorScheme={colorScheme}
+                            language={language}
+                        />
+                    )}
+
+                    {/* 3 & 9. Earnings Annual / Quarterly / EPS + Upcoming Earnings */}
+                    {hasEarningsCard && (
+                        <section id="overview-sec-earnings" className="overview-section-card" data-testid="terminal-earnings-section">
                             <div className="overview-card-header">
                                 <h3>{t.terminalEarningsTitle}</h3>
                                 <div className="earnings-mode-toggle" role="group" aria-label={t.terminalEarningsTitle}>
@@ -474,117 +692,274 @@ export const TerminalOverviewPanel: FC<TerminalOverviewPanelProps> = ({
                                     >
                                         {t.terminalEarningsQuarterly}
                                     </button>
+                                    {hasEps && (
+                                        <button
+                                            type="button"
+                                            data-testid="earnings-mode-eps"
+                                            aria-pressed={activeEarningsMode === 'eps'}
+                                            className={`earnings-mode-btn${activeEarningsMode === 'eps' ? ' active' : ''}`}
+                                            onClick={() => setEarningsMode('eps')}
+                                        >
+                                            {t.terminalEarningsEps}
+                                        </button>
+                                    )}
                                 </div>
                             </div>
 
-                            {activePeriod && (
-                                <div className="earnings-summary-strip" data-testid="earnings-selected-summary">
-                                    <span className="earnings-summary-date">{activePeriod.asOfDate}</span>
-                                    <span className="earnings-summary-metric revenue">
-                                        {t.terminalEarningsRevenue}:{' '}
-                                        <strong>{formatCompactMetric(activePeriod.revenue, activePeriod.currency)}</strong>
-                                    </span>
-                                    <span className={`earnings-summary-metric net${(activePeriod.netIncome ?? 0) < 0 ? ' negative' : ''}`}>
-                                        {t.terminalEarningsNetIncome}:{' '}
-                                        <strong>{formatCompactMetric(activePeriod.netIncome, activePeriod.currency)}</strong>
-                                    </span>
-                                    <span className="earnings-summary-metric margin">
-                                        {t.terminalEarningsNetMargin}:{' '}
-                                        <strong>{formatPercentMetric(activePeriod.netMarginPct)}</strong>
-                                    </span>
+                            {overview.upcomingEarnings && (
+                                <div className="upcoming-earnings-strip" data-testid="upcoming-earnings-strip">
+                                    <div className="upcoming-earnings-date">
+                                        <Calendar size={13} aria-hidden="true" />
+                                        <span>
+                                            {t.terminalUpcomingEarnings}:{' '}
+                                            <strong>
+                                                {overview.upcomingEarnings.nextDateMs
+                                                    ? new Date(overview.upcomingEarnings.nextDateMs).toLocaleDateString('sv')
+                                                    : '—'}
+                                            </strong>
+                                        </span>
+                                    </div>
+                                    <div className="upcoming-earnings-metrics">
+                                        {overview.upcomingEarnings.epsEstimate !== null && (
+                                            <span>
+                                                {t.terminalEstEps}: <strong>{overview.upcomingEarnings.epsEstimate.toFixed(2)}</strong>
+                                            </span>
+                                        )}
+                                        {overview.upcomingEarnings.revenueEstimate !== null && (
+                                            <span>
+                                                {t.terminalEstRevenue}:{' '}
+                                                <strong>{formatCompactMetric(overview.upcomingEarnings.revenueEstimate, overview.currency)}</strong>
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
                             )}
 
-                            <svg
-                                className="earnings-chart-svg"
-                                data-testid="earnings-chart"
-                                viewBox={`0 0 ${chartGeometry.chartWidth} 156`}
-                                role="img"
-                                aria-label={t.terminalEarningsTitle}
-                            >
-                                <line
-                                    x1={4}
-                                    x2={chartGeometry.chartWidth - 4}
-                                    y1={chartGeometry.zeroY}
-                                    y2={chartGeometry.zeroY}
-                                    stroke="var(--border-subtle)"
-                                    strokeDasharray="3 3"
-                                />
-                                {chartGeometry.bars.map((bar) => {
-                                    const selected = bar.idx === activePeriodIdx;
-                                    return (
-                                        <g
-                                            key={bar.pt.asOfDate}
-                                            className="earnings-bar-group"
-                                            onClick={() => setSelectedPeriodIndex(bar.idx)}
-                                        >
-                                            <rect
-                                                x={bar.slotX}
-                                                y={6}
-                                                width={bar.slotW}
-                                                height={128}
-                                                rx={6}
-                                                fill={selected ? 'rgba(var(--primary-rgb), 0.12)' : 'transparent'}
-                                            />
-                                            <rect
-                                                x={bar.revBar.x}
-                                                y={bar.revBar.y}
-                                                width={bar.revBar.width}
-                                                height={bar.revBar.height}
-                                                rx={3}
-                                                fill="var(--market-tw)"
-                                                opacity={selected ? 1 : 0.72}
-                                            />
-                                            <rect
-                                                x={bar.netBar.x}
-                                                y={bar.netBar.y}
-                                                width={bar.netBar.width}
-                                                height={bar.netBar.height}
-                                                rx={3}
-                                                fill={bar.netBar.negative ? 'var(--accent)' : 'var(--success)'}
-                                                opacity={selected ? 1 : 0.72}
-                                            />
-                                            <text
-                                                x={bar.centerX}
-                                                y={chartGeometry.bottomY}
-                                                textAnchor="middle"
-                                                fontSize="10"
-                                                fontWeight={selected ? '700' : '500'}
-                                                fill={selected ? 'var(--text-main)' : 'var(--text-muted)'}
-                                            >
-                                                {bar.pt.label}
-                                            </text>
-                                        </g>
-                                    );
-                                })}
-                            </svg>
+                            {activeEarningsMode === 'eps' && epsSeries.length > 0 ? (
+                                <>
+                                    {activeEps && (
+                                        <div className="earnings-summary-strip" data-testid="eps-selected-summary">
+                                            <span className="earnings-summary-date">{activeEps.asOfDate}</span>
+                                            <span className="earnings-summary-metric revenue">
+                                                {t.terminalEarningsEps}:{' '}
+                                                <strong>{formatPriceMetric(activeEps.actualEps, activeEps.currency)}</strong>
+                                            </span>
+                                            {activeEps.estimateEps !== null && (
+                                                <span className="earnings-summary-metric">
+                                                    {t.terminalEstEps}: <strong>{activeEps.estimateEps.toFixed(2)}</strong>
+                                                </span>
+                                            )}
+                                            {activeEps.surprisePct !== null && (
+                                                <span className={`earnings-summary-metric ${activeEps.surprisePct >= 0 ? 'net' : 'net negative'}`}>
+                                                    {t.terminalEpsSurprise}:{' '}
+                                                    <strong>{activeEps.surprisePct >= 0 ? '+' : ''}{activeEps.surprisePct.toFixed(1)}%</strong>
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+                                    <svg className="earnings-chart-svg" data-testid="eps-chart" viewBox="0 0 340 132" role="img" aria-label={t.terminalEarningsEps}>
+                                        {(() => {
+                                            const maxAbs = Math.max(0.01, ...epsSeries.flatMap((p) => [Math.abs(p.actualEps ?? 0), Math.abs(p.estimateEps ?? 0)]));
+                                            const slotW = 340 / epsSeries.length;
+                                            const barW = Math.min(18, Math.max(10, Math.floor(slotW * 0.34)));
+                                            return epsSeries.map((pt, idx) => {
+                                                const cx = slotW * idx + slotW / 2;
+                                                const actH = Math.max(3, (Math.abs(pt.actualEps ?? 0) / maxAbs) * 76);
+                                                const estH = pt.estimateEps !== null ? Math.max(3, (Math.abs(pt.estimateEps) / maxAbs) * 76) : 0;
+                                                const selected = idx === activeEpsIndex;
+                                                return (
+                                                    <g key={pt.asOfDate} className="earnings-bar-group" onClick={() => setSelectedEpsIdx(idx)}>
+                                                        <rect
+                                                            x={cx - barW - 1}
+                                                            y={104 - actH}
+                                                            width={barW}
+                                                            height={actH}
+                                                            rx={3}
+                                                            fill={(pt.actualEps ?? 0) < 0 ? 'var(--accent)' : 'var(--primary)'}
+                                                            opacity={selected ? 1 : 0.7}
+                                                        />
+                                                        {pt.estimateEps !== null && (
+                                                            <rect
+                                                                x={cx + 2}
+                                                                y={104 - estH}
+                                                                width={barW}
+                                                                height={estH}
+                                                                rx={3}
+                                                                fill="var(--text-muted)"
+                                                                opacity={selected ? 0.85 : 0.45}
+                                                            />
+                                                        )}
+                                                        <text
+                                                            x={cx}
+                                                            y={122}
+                                                            textAnchor="middle"
+                                                            fontSize="9.5"
+                                                            fontWeight={selected ? '700' : '500'}
+                                                            fill={selected ? 'var(--text-main)' : 'var(--text-muted)'}
+                                                        >
+                                                            {pt.label}
+                                                        </text>
+                                                    </g>
+                                                );
+                                            });
+                                        })()}
+                                    </svg>
+                                </>
+                            ) : chartGeometry && (hasAnnual || hasQuarterly) ? (
+                                <>
+                                    {activePeriod && (
+                                        <div className="earnings-summary-strip" data-testid="earnings-selected-summary">
+                                            <span className="earnings-summary-date">{activePeriod.asOfDate}</span>
+                                            <span className="earnings-summary-metric revenue">
+                                                {t.terminalEarningsRevenue}:{' '}
+                                                <strong>{formatCompactMetric(activePeriod.revenue, activePeriod.currency)}</strong>
+                                            </span>
+                                            <span className={`earnings-summary-metric net${(activePeriod.netIncome ?? 0) < 0 ? ' negative' : ''}`}>
+                                                {t.terminalEarningsNetIncome}:{' '}
+                                                <strong>{formatCompactMetric(activePeriod.netIncome, activePeriod.currency)}</strong>
+                                            </span>
+                                            <span className="earnings-summary-metric margin">
+                                                {t.terminalEarningsNetMargin}:{' '}
+                                                <strong>{formatPercentMetric(activePeriod.netMarginPct)}</strong>
+                                            </span>
+                                        </div>
+                                    )}
 
-                            <div className="earnings-period-pills" role="group" aria-label={t.terminalEarningsTitle}>
-                                {earningsSeries.map((pt, idx) => (
-                                    <button
-                                        key={pt.asOfDate}
-                                        type="button"
-                                        data-testid={`earnings-period-${idx}`}
-                                        aria-pressed={idx === activePeriodIdx}
-                                        className={`earnings-period-pill${idx === activePeriodIdx ? ' active' : ''}`}
-                                        onClick={() => setSelectedPeriodIndex(idx)}
+                                    <svg
+                                        className="earnings-chart-svg"
+                                        data-testid="earnings-chart"
+                                        viewBox={`0 0 ${chartGeometry.chartWidth} 156`}
+                                        role="img"
+                                        aria-label={t.terminalEarningsTitle}
                                     >
-                                        {pt.label}
-                                    </button>
-                                ))}
-                            </div>
+                                        <line
+                                            x1={4}
+                                            x2={chartGeometry.chartWidth - 4}
+                                            y1={chartGeometry.zeroY}
+                                            y2={chartGeometry.zeroY}
+                                            stroke="var(--border-subtle)"
+                                            strokeDasharray="3 3"
+                                        />
+                                        {chartGeometry.bars.map((bar) => {
+                                            const selected = bar.idx === activePeriodIdx;
+                                            return (
+                                                <g
+                                                    key={bar.pt.asOfDate}
+                                                    className="earnings-bar-group"
+                                                    onClick={() => setSelectedPeriodIndex(bar.idx)}
+                                                >
+                                                    <rect
+                                                        x={bar.slotX}
+                                                        y={6}
+                                                        width={bar.slotW}
+                                                        height={128}
+                                                        rx={6}
+                                                        fill={selected ? 'rgba(var(--primary-rgb), 0.12)' : 'transparent'}
+                                                    />
+                                                    <rect
+                                                        x={bar.revBar.x}
+                                                        y={bar.revBar.y}
+                                                        width={bar.revBar.width}
+                                                        height={bar.revBar.height}
+                                                        rx={3}
+                                                        fill="var(--market-tw)"
+                                                        opacity={selected ? 1 : 0.72}
+                                                    />
+                                                    <rect
+                                                        x={bar.netBar.x}
+                                                        y={bar.netBar.y}
+                                                        width={bar.netBar.width}
+                                                        height={bar.netBar.height}
+                                                        rx={3}
+                                                        fill={bar.netBar.negative ? 'var(--accent)' : 'var(--success)'}
+                                                        opacity={selected ? 1 : 0.72}
+                                                    />
+                                                    <text
+                                                        x={bar.centerX}
+                                                        y={chartGeometry.bottomY}
+                                                        textAnchor="middle"
+                                                        fontSize="10"
+                                                        fontWeight={selected ? '700' : '500'}
+                                                        fill={selected ? 'var(--text-main)' : 'var(--text-muted)'}
+                                                    >
+                                                        {bar.pt.label}
+                                                    </text>
+                                                </g>
+                                            );
+                                        })}
+                                    </svg>
 
-                            <div className="earnings-legend">
-                                <span className="earnings-legend-item">
-                                    <span className="legend-swatch revenue" />
-                                    {t.terminalEarningsRevenue}
-                                </span>
-                                <span className="earnings-legend-item">
-                                    <span className="legend-swatch net" />
-                                    {t.terminalEarningsNetIncome}
-                                </span>
-                            </div>
+                                    <div className="earnings-period-pills" role="group" aria-label={t.terminalEarningsTitle}>
+                                        {earningsSeries.map((pt, idx) => (
+                                            <button
+                                                key={pt.asOfDate}
+                                                type="button"
+                                                data-testid={`earnings-period-${idx}`}
+                                                aria-pressed={idx === activePeriodIdx}
+                                                className={`earnings-period-pill${idx === activePeriodIdx ? ' active' : ''}`}
+                                                onClick={() => setSelectedPeriodIndex(idx)}
+                                            >
+                                                {pt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div className="earnings-legend">
+                                        <span className="earnings-legend-item">
+                                            <span className="legend-swatch revenue" />
+                                            {t.terminalEarningsRevenue}
+                                        </span>
+                                        <span className="earnings-legend-item">
+                                            <span className="legend-swatch net" />
+                                            {t.terminalEarningsNetIncome}
+                                        </span>
+                                    </div>
+                                </>
+                            ) : null}
                         </section>
+                    )}
+
+                    {/* 6. Dividends */}
+                    {overview.dividends && (
+                        <DividendsCard dividends={overview.dividends} language={language} />
+                    )}
+
+                    {/* 7. Seasonals */}
+                    {overview.seasonals && (
+                        <SeasonalsCard
+                            seasonals={overview.seasonals}
+                            colorScheme={colorScheme}
+                            language={language}
+                        />
+                    )}
+
+                    {/* 10. About Company & Employees */}
+                    {(overview.companyProfile || overview.employees) && (
+                        <CompanyProfileCard
+                            profile={overview.companyProfile}
+                            employees={overview.employees}
+                            currency={overview.currency}
+                            language={language}
+                        />
+                    )}
+
+                    {/* 11. Related / Peer Symbols */}
+                    {overview.relatedSymbols && overview.relatedSymbols.length > 0 && onSelectSymbol && (
+                        <RelatedSymbolsCard
+                            items={overview.relatedSymbols}
+                            language={language}
+                            onSelectSymbol={onSelectSymbol}
+                        />
+                    )}
+
+                    {/* Bottom Latest News Preview */}
+                    {newsItems && newsItems.length > 0 && (
+                        <OverviewNewsPreviewCard
+                            items={newsItems}
+                            language={language}
+                            onOpenNewsTab={onOpenNewsTab}
+                            onSelectNews={onSelectNews}
+                        />
                     )}
                 </>
             )}

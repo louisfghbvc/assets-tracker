@@ -14,6 +14,7 @@ export const ALLOWED_TARGET_HOSTS = new Set([
     'tw.stock.yahoo.com',
     'news-mediator.tradingview.com',
     'news-headlines.tradingview.com',
+    'scanner.tradingview.com',
     'tw.tradingview.com',
     'www.tradingview.com',
     'mis.twse.com.tw',

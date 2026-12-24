@@ -12,6 +12,7 @@ export interface FallbackFetchOptions {
     timeoutMs?: number;
     fallbackTimeoutMs?: number;
     fallbackProxies?: readonly string[];
+    fallbackOnWorker403?: boolean;
     workerFetch?: (url: string, timeoutMs?: number) => Promise<ProxyFetchResult>;
 }
 
@@ -130,7 +131,7 @@ async function executeWithProxyFallback<T>(
 
     try {
         const workerResult = await workerFetch(url, timeoutMs);
-        if (workerResult.status === 401 || workerResult.status === 403) {
+        if (workerResult.status === 401 || (workerResult.status === 403 && !options?.fallbackOnWorker403)) {
             return { value: null, authError: true };
         }
         if (workerResult.status === 404 || workerResult.status === 422) {

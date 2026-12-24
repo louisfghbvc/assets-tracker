@@ -154,4 +154,39 @@ describe('fetchTextWithFallback and fetchJsonWithFallback', () => {
         expect((globalThis.fetch as any).mock.calls[0][0]).toContain('api.codetabs.com');
         expect((globalThis.fetch as any).mock.calls[1][0]).toContain('api.allorigins.win');
     });
+
+    it('falls back to public proxies on Worker 403 only when fallbackOnWorker403 is true', async () => {
+        vi.stubEnv('VITE_CORS_PROXY_URL', 'https://worker.example.com/proxy');
+        (globalThis.fetch as ReturnType<typeof vi.fn>)
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 403,
+                text: async () => 'Target host is not allowed',
+            });
+
+        const { fetchJsonWithFallback } = await import('../proxy');
+        const strictRes = await fetchJsonWithFallback('https://scanner.tradingview.com/symbol?symbol=NASDAQ:NVDA');
+        expect(strictRes).toEqual({ data: null, authError: true });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+        (globalThis.fetch as ReturnType<typeof vi.fn>)
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 403,
+                text: async () => 'Target host is not allowed',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ 'Recommend.All': 0.42 }),
+            });
+
+        const fallbackRes = await fetchJsonWithFallback<{ 'Recommend.All': number }>(
+            'https://scanner.tradingview.com/symbol?symbol=NASDAQ:NVDA',
+            { fallbackOnWorker403: true },
+        );
+        expect(fallbackRes).toEqual({ data: { 'Recommend.All': 0.42 } });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+        expect((globalThis.fetch as any).mock.calls[2][0]).toContain('api.codetabs.com');
+    });
 });

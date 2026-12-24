@@ -175,4 +175,244 @@ describe('TerminalOverviewPanel', () => {
         fireEvent.click(screen.getByTestId('overview-retry-btn'));
         expect(onRetry).toHaveBeenCalledTimes(1);
     });
+
+    it('renders all TradingView-style Overview modules (1-12) and handles interactive toggles and peer clicks', () => {
+        const onSelectSymbol = vi.fn();
+        const fullOverview: StockOverviewData = {
+            ...EQUITY_OVERVIEW,
+            performance: [
+                { key: '1W', returnPct: 2.34 },
+                { key: '1M', returnPct: -1.5 },
+                { key: '3M', returnPct: 8.2 },
+                { key: '6M', returnPct: 15.1 },
+                { key: 'YTD', returnPct: 22.4 },
+                { key: '1Y', returnPct: 45.6 },
+                { key: '3Y', returnPct: 120 },
+                { key: '5Y', returnPct: 240 },
+                { key: 'ALL', returnPct: 500 },
+            ],
+            technicals: {
+                '1d': {
+                    timeframe: '1d',
+                    source: 'tradingview',
+                    summary: { score: 0.55, label: 'strong_buy', buy: 18, neutral: 6, sell: 2, indicators: [] },
+                    oscillators: {
+                        score: 0.2,
+                        label: 'buy',
+                        buy: 4,
+                        neutral: 5,
+                        sell: 2,
+                        indicators: [{ id: 'rsi14', name: 'RSI (14)', value: 58.2, action: 'neutral' }],
+                    },
+                    movingAverages: {
+                        score: 0.85,
+                        label: 'strong_buy',
+                        buy: 14,
+                        neutral: 1,
+                        sell: 0,
+                        indicators: [{ id: 'sma20', name: 'SMA (20)', value: 120.5, action: 'buy' }],
+                    },
+                },
+                '1wk': {
+                    timeframe: '1wk',
+                    source: 'computed',
+                    summary: { score: -0.35, label: 'sell', buy: 2, neutral: 4, sell: 8, indicators: [] },
+                    oscillators: { score: -0.2, label: 'sell', buy: 1, neutral: 2, sell: 3, indicators: [] },
+                    movingAverages: { score: -0.5, label: 'sell', buy: 1, neutral: 2, sell: 5, indicators: [] },
+                },
+            },
+            analystRating: {
+                consensusScore: 0.8,
+                consensusLabel: 'strong_buy',
+                targetMean: 180,
+                targetMedian: 175,
+                targetHigh: 220,
+                targetLow: 135,
+                strongBuy: 30,
+                buy: 10,
+                hold: 5,
+                sell: 0,
+                strongSell: 0,
+                totalAnalysts: 45,
+            },
+            upcomingEarnings: {
+                nextDateMs: Date.parse('2027-02-20T00:00:00Z'),
+                epsEstimate: 1.45,
+                revenueEstimate: 55_000_000_000,
+                lastActualEps: 1.25,
+                lastForecastEps: 1.15,
+                lastReleaseDateMs: Date.parse('2026-11-20T00:00:00Z'),
+            },
+            epsHistory: [
+                { asOfDate: '2026-07-31', label: "'26 Q3", actualEps: 1.1, estimateEps: 1.0, surprisePct: 10, currency: 'USD' },
+                { asOfDate: '2026-10-31', label: "'26 Q4", actualEps: 1.25, estimateEps: 1.15, surprisePct: 8.7, currency: 'USD' },
+            ],
+            dividends: {
+                dividendYieldPct: 1.2,
+                trailing12mAmount: 1.5,
+                payoutRatioPct: 25,
+                frequency: 'quarterly',
+                exDividendDate: '2026-12-01',
+                annualPayouts: [
+                    { year: '2025', totalAmount: 1.2, avgYieldPct: 1.1, payoutCount: 4 },
+                    { year: '2026', totalAmount: 1.5, avgYieldPct: 1.2, payoutCount: 4 },
+                ],
+                recentPayouts: [{ date: '2026-12-01', timestampSec: 1796083200, amount: 0.4 }],
+                currency: 'USD',
+            },
+            seasonals: {
+                monthlyStats: Array.from({ length: 12 }, (_, idx) => ({
+                    month: idx + 1,
+                    avgReturnPct: idx % 2 === 0 ? 3.2 : -1.1,
+                    winRatePct: idx % 2 === 0 ? 75 : 40,
+                    sampleCount: 4,
+                    positiveCount: idx % 2 === 0 ? 3 : 1,
+                })),
+                yearCurves: [
+                    { year: 2025, isCurrentYear: false, points: [{ month: 1, cumulativePct: 2 }, { month: 12, cumulativePct: 18 }] },
+                    { year: 2026, isCurrentYear: true, points: [{ month: 1, cumulativePct: 5 }, { month: 6, cumulativePct: 12 }] },
+                ],
+                sampleYears: 4,
+            },
+            companyProfile: {
+                description: 'NVIDIA Corporation designs GPUs and AI infrastructure platforms worldwide.',
+                sector: 'Technology',
+                industry: 'Semiconductors',
+                ceo: 'Jensen Huang',
+                headquarters: 'Santa Clara, CA',
+                foundedYear: '1993',
+                website: 'https://www.nvidia.com',
+            },
+            employees: {
+                count: 36000,
+                revenuePerEmployee: 6_000_000,
+                netIncomePerEmployee: 3_300_000,
+            },
+            relatedSymbols: [
+                { symbol: 'AMD', name: 'AMD · 超微', market: 'US' },
+                { symbol: 'AVGO', name: 'Broadcom · 博通', market: 'US' },
+            ],
+            extendedRatios: {
+                forwardPe: 22.5,
+                roePct: 68.4,
+                roaPct: 45.2,
+                totalCash: 38_000_000_000,
+                totalDebt: 9_000_000_000,
+                debtToEquity: 0.24,
+                currentRatio: 3.1,
+            },
+            priceHistory1Y: [
+                { date: '2026-01-01', close: 100 },
+                { date: '2026-12-01', close: 127.53 },
+            ],
+        };
+
+        render(
+            <TerminalOverviewPanel
+                symbol="NVDA"
+                overview={fullOverview}
+                loading={false}
+                error={null}
+                latestNews={SAMPLE_FLASH_NEWS}
+                newsItems={[SAMPLE_FLASH_NEWS]}
+                newsLoading={false}
+                livePrice={127.53}
+                colorScheme="tw"
+                language="zh"
+                onOpenNewsTab={vi.fn()}
+                onSelectSymbol={onSelectSymbol}
+                onRetry={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByTestId('overview-performance-card')).toBeInTheDocument();
+        expect(screen.getByTestId('perf-tile-1W')).toHaveClass('tone-tw-up');
+        expect(screen.getByTestId('perf-tile-1M')).toHaveClass('tone-tw-down');
+
+        expect(screen.getByTestId('overview-technicals-card')).toBeInTheDocument();
+        expect(screen.getByTestId('tech-rating-label')).toHaveTextContent('強力買入');
+        fireEvent.click(screen.getByTestId('tech-tf-1wk'));
+        expect(screen.getByTestId('tech-rating-label')).toHaveTextContent('賣出');
+        fireEvent.click(screen.getByTestId('tech-tf-1d'));
+        fireEvent.click(screen.getByTestId('tech-indicators-toggle'));
+        expect(screen.getByTestId('tech-indicator-table')).toHaveTextContent('RSI (14)');
+
+        expect(screen.getByTestId('overview-forecast-card')).toHaveTextContent('180.00 USD');
+        expect(screen.getByTestId('upcoming-earnings-strip')).toHaveTextContent('2027-02-20');
+        fireEvent.click(screen.getByTestId('earnings-mode-eps'));
+        expect(screen.getByTestId('eps-chart')).toBeInTheDocument();
+
+        expect(screen.getByTestId('overview-dividends-card')).toHaveTextContent('季配');
+        expect(screen.getByTestId('overview-seasonals-card')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('seasonals-mode-overlay'));
+        expect(screen.getByTestId('overview-seasonals-card')).toHaveTextContent('2026');
+
+        expect(screen.getByTestId('overview-about-card')).toHaveTextContent('Jensen Huang');
+        expect(screen.getByTestId('overview-employees-box')).toHaveTextContent('36,000');
+        expect(screen.getByTestId('overview-news-preview-card')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('related-symbol-AMD'));
+        expect(onSelectSymbol).toHaveBeenCalledWith('AMD');
+    });
+
+    it('renders ETF and Crypto specific metrics without corporate sections', () => {
+        const etfOverview: StockOverviewData = {
+            ...EQUITY_OVERVIEW,
+            symbol: '0050.TW',
+            assetKind: 'etf',
+            currency: 'TWD',
+            etfMetrics: { aum: 450_000_000_000, expenseRatioPct: 0.32, nav: 192.5 },
+            annualEarnings: [],
+            quarterlyEarnings: [],
+        };
+        const { rerender } = render(
+            <TerminalOverviewPanel
+                symbol="0050.TW"
+                overview={etfOverview}
+                loading={false}
+                error={null}
+                latestNews={null}
+                newsLoading={false}
+                livePrice={193}
+                language="zh"
+                onOpenNewsTab={vi.fn()}
+                onRetry={vi.fn()}
+            />,
+        );
+        expect(screen.getByTestId('stat-row-aum')).toHaveTextContent('450.00B TWD');
+        expect(screen.getByTestId('stat-row-expenseRatio')).toHaveTextContent('0.32%');
+        expect(screen.getByTestId('stat-row-nav')).toHaveTextContent('192.50 TWD');
+
+        const cryptoOverview: StockOverviewData = {
+            ...etfOverview,
+            symbol: 'BTC-USD',
+            assetKind: 'crypto',
+            currency: 'USD',
+            etfMetrics: null,
+            cryptoMetrics: {
+                marketCap: 1_900_000_000_000,
+                volume24h: 45_000_000_000,
+                circulatingSupply: 19_800_000,
+                totalSupply: 19_800_000,
+                maxSupply: 21_000_000,
+                fdv: 2_016_000_000_000,
+            },
+        };
+        rerender(
+            <TerminalOverviewPanel
+                symbol="BTC-USD"
+                overview={cryptoOverview}
+                loading={false}
+                error={null}
+                latestNews={null}
+                newsLoading={false}
+                livePrice={96000}
+                language="zh"
+                onOpenNewsTab={vi.fn()}
+                onRetry={vi.fn()}
+            />,
+        );
+        expect(screen.getByTestId('stat-row-circSupply')).toHaveTextContent('19.80M');
+        expect(screen.getByTestId('stat-row-fdv')).toHaveTextContent('2.02T USD');
+    });
 });
