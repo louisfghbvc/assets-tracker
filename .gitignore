@@ -37,3 +37,6 @@ workers/**/dist
 
 # Git worktrees
 .worktrees/
+
+# Local agent decision log
+decisions.tsv
