@@ -126,8 +126,8 @@ async function injectFakeAuth(page) {
   await page.addInitScript(() => {
     localStorage.setItem('google_access_token', 'fake_token_for_screenshots');
     localStorage.setItem('user_profile', JSON.stringify({
-      name: 'Louis',
-      email: 'louiliu@nvidia.com',
+      name: 'Demo User',
+      email: 'demo@example.com',
       picture: '',
     }));
     localStorage.setItem('app_language', 'zh');
