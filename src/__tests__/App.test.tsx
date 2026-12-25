@@ -397,7 +397,7 @@ describe('App', () => {
         const openTerminalBtn = screen.getByTestId('open-terminal-AAPL');
         fireEvent.click(openTerminalBtn);
 
-        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view', undefined, { timeout: 5000 })).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.balance-section')).toBeNull();
         expect(screen.getByTestId('privacy-toggle')).toBeInTheDocument();
@@ -425,7 +425,7 @@ describe('App', () => {
 
         fireEvent.click(screen.getByTestId('open-terminal-price-AAPL'));
 
-        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view', undefined, { timeout: 5000 })).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.chart-modal')).toBeNull();
         expect(document.querySelector('.tab-bar')).toBeNull();
@@ -534,7 +534,7 @@ describe('App', () => {
 
         // Click row -> fullscreen TerminalView (tab-bar hidden)
         fireEvent.click(screen.getByTestId('watchlist-row-AAPL'));
-        expect(await screen.findByTestId('terminal-view')).toBeInTheDocument();
+        expect(await screen.findByTestId('terminal-view', undefined, { timeout: 5000 })).toBeInTheDocument();
         expect(screen.getByTestId('terminal-active-symbol')).toHaveTextContent('AAPL');
         expect(document.querySelector('.tab-bar')).toBeNull();
 

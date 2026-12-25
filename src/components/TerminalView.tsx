@@ -4,6 +4,7 @@ import { Eye, EyeOff, Moon, RefreshCw, Search, SlidersHorizontal, Star, Sun, X }
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
 import { TerminalFibonacciCard } from './TerminalFibonacciCard';
+import { TerminalMonteCarloCard } from './TerminalMonteCarloCard';
 import { TerminalNewsPanel } from './TerminalNewsPanel';
 import { TerminalNewsReaderModal } from './TerminalNewsReaderModal';
 import { TerminalOverviewPanel } from './TerminalOverviewPanel';
@@ -71,6 +72,10 @@ import {
     saveFibonacciConfig,
     type SymbolFibonacciConfig,
 } from '../utils/terminalFibonacci';
+import {
+    runMonteCarloSimulation,
+    type MonteCarloParams,
+} from '../utils/terminalMonteCarlo';
 
 export interface TerminalHolding {
     symbol: string;
@@ -221,6 +226,13 @@ export const TerminalView: FC<TerminalViewProps> = ({
     );
     const [dailyFibBars, setDailyFibBars] = useState<{ symbol: string; bars: TerminalCandle[] } | null>(null);
     const [dailyFibLoading, setDailyFibLoading] = useState<boolean>(false);
+    const [isMcExpanded, setIsMcExpanded] = useState<boolean>(false);
+    const [showMcOnChart, setShowMcOnChart] = useState<boolean>(false);
+    const [mcParams, setMcParams] = useState<MonteCarloParams>({
+        horizonDays: 30,
+        volWindow: 20,
+        pathCount: 1000,
+    });
 
     const updatePrefs = (patch: Partial<TerminalPreferences>) => {
         setPrefs((prev) => {
@@ -259,6 +271,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
         if (!nextSym) return;
         setActiveSymbol(nextSym);
         setShowFibOnChart(false);
+        setShowMcOnChart(false);
         setDailyFibBars(null);
         setFibConfig(loadFibonacciConfig(nextSym));
         updatePrefs({ lastSymbol: nextSym });
@@ -655,16 +668,22 @@ export const TerminalView: FC<TerminalViewProps> = ({
     useEffect(() => {
         setFibConfig(loadFibonacciConfig(currentSymbolKey));
         setShowFibOnChart(false);
+        setShowMcOnChart(false);
         setDailyFibBars(null);
     }, [currentSymbolKey]);
 
-    // Lazily fetch 1D bars for Fibonacci anchor calculation when viewing non-daily timeframes
+    // Clear Monte Carlo fan overlay when timeframe changes
+    useEffect(() => {
+        setShowMcOnChart(false);
+    }, [prefs.timeframe]);
+
+    // Lazily fetch 1D bars for Fibonacci / Monte Carlo calculations when viewing non-daily timeframes
     useEffect(() => {
         if (prefs.timeframe === '1d') {
             setDailyFibLoading(false);
             return;
         }
-        if (!isFibExpanded && !showFibOnChart) {
+        if (!isFibExpanded && !showFibOnChart && !isMcExpanded && !showMcOnChart) {
             return;
         }
         if (dailyFibBars?.symbol === currentSymbolKey && dailyFibBars.bars.length > 0) {
@@ -685,7 +704,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [prefs.timeframe, isFibExpanded, showFibOnChart, currentSymbolKey, dailyFibBars?.symbol, dailyFibBars?.bars.length]);
+    }, [prefs.timeframe, isFibExpanded, showFibOnChart, isMcExpanded, showMcOnChart, currentSymbolKey, dailyFibBars?.symbol, dailyFibBars?.bars.length]);
 
     const handleUpdateFibConfig = (next: SymbolFibonacciConfig) => {
         setFibConfig(next);
@@ -923,6 +942,13 @@ export const TerminalView: FC<TerminalViewProps> = ({
         [fibBaseLow, fibConfig.targetPrice, displayedRegularPrice],
     );
     const activeFibChartLines = showFibOnChart && fibGrid.valid ? fibGrid.levels : [];
+    const mcResult = useMemo(() => {
+        if (!isMcExpanded && !showMcOnChart) return null;
+        return runMonteCarloSimulation(effectiveDailyBars, currentSymbolKey, mcParams, displayedRegularPrice);
+    }, [isMcExpanded, showMcOnChart, effectiveDailyBars, currentSymbolKey, mcParams, displayedRegularPrice]);
+    const activeMcOverlay = showMcOnChart && mcResult?.valid
+        ? { horizonDays: mcResult.horizonDays, fanPath: mcResult.fanPath }
+        : null;
     const computedQuoteDiff = displayedRegularPrice !== null && latestBar
         ? prevBar
             ? displayedRegularPrice - prevBar.close
@@ -1224,7 +1250,10 @@ export const TerminalView: FC<TerminalViewProps> = ({
                                 data-testid={`terminal-tf-${tf}`}
                                 aria-pressed={prefs.timeframe === tf}
                                 className={`terminal-tf-btn${prefs.timeframe === tf ? ' active' : ''}`}
-                                onClick={() => updatePrefs({ timeframe: tf })}
+                                onClick={() => {
+                                    setShowMcOnChart(false);
+                                    updatePrefs({ timeframe: tf });
+                                }}
                             >
                                 {timeframeLabels[tf]}
                             </button>
@@ -1271,6 +1300,7 @@ export const TerminalView: FC<TerminalViewProps> = ({
                                     isHolding={matchedHolding !== null}
                                     liveTickPrice={liveTickPrice}
                                     fibonacciLines={activeFibChartLines}
+                                    monteCarloOverlay={activeMcOverlay}
                                     appTheme={appTheme}
                                     onToggleOverlay={toggleOverlay}
                                     onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
@@ -1312,6 +1342,18 @@ export const TerminalView: FC<TerminalViewProps> = ({
                                 showOnChart={showFibOnChart}
                                 onToggleShowOnChart={() => setShowFibOnChart((prev) => !prev)}
                                 grid={fibGrid}
+                            />
+                            <TerminalMonteCarloCard
+                                result={mcResult}
+                                loadingData={dailyFibLoading && prefs.timeframe !== '1d'}
+                                params={mcParams}
+                                onChangeParams={(patch) => setMcParams((prev) => ({ ...prev, ...patch }))}
+                                colorScheme={colorScheme}
+                                language={language}
+                                expanded={isMcExpanded}
+                                onToggleExpanded={() => setIsMcExpanded((prev) => !prev)}
+                                showOnChart={showMcOnChart}
+                                onToggleShowOnChart={() => setShowMcOnChart((prev) => !prev)}
                             />
                         </div>
                     </div>

@@ -19,6 +19,7 @@ vi.mock('../TerminalChart', () => ({
         indicators,
         liveTickPrice,
         fibonacciLines,
+        monteCarloOverlay,
         onToggleOverlay,
         onToggleCostLine,
     }: {
@@ -32,6 +33,7 @@ vi.mock('../TerminalChart', () => ({
         hideValues: boolean;
         liveTickPrice?: number | null;
         fibonacciLines?: unknown[];
+        monteCarloOverlay?: { fanPath: unknown[] } | null;
         indicators: {
             activeSubPane: string;
             params: { rsiPeriod: number; swingLen: number; smvZThreshold: number; smvZLen: number };
@@ -52,6 +54,7 @@ vi.mock('../TerminalChart', () => ({
             data-hide-values={String(hideValues)}
             data-live-tick-price={liveTickPrice ?? ''}
             data-fib-lines={String(fibonacciLines?.length ?? 0)}
+            data-mc-points={String(monteCarloOverlay?.fanPath.length ?? 0)}
             data-sub-pane={indicators.activeSubPane}
             data-rsi-period={indicators.params.rsiPeriod}
             data-swing-len={indicators.params.swingLen}
@@ -480,9 +483,11 @@ describe('TerminalView', () => {
                 />,
             );
 
-            await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+            await waitFor(() => {
+                expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument();
+                expect(screen.getByTestId('terminal-live-toggle')).toHaveTextContent('即時');
+            });
             const livePill = screen.getByTestId('terminal-live-toggle');
-            expect(livePill).toHaveTextContent('即時');
             expect(livePill.getAttribute('data-stream-state')).toBe('live');
 
             quoteSpy.mockClear();
@@ -755,5 +760,51 @@ describe('TerminalView', () => {
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-symbol', '2330.TW'));
         expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-fib-lines', '0');
         expect(screen.getByTestId('fib-target-input')).toHaveValue('530');
+    });
+
+    it('expands Monte Carlo card, overlays 30D fan on chart, and clears overlay on timeframe or symbol switch', async () => {
+        const longBars: terminalData.TerminalCandle[] = Array.from({ length: 40 }, (_, i) => {
+            const close = 500 + i * 1.2 + Math.sin(i * 0.4) * 6;
+            const date = new Date(Date.UTC(2026, 8, 1) + i * 86_400_000).toISOString().slice(0, 10);
+            return {
+                time: date,
+                chartTime: date,
+                timestamp: Math.floor((Date.UTC(2026, 8, 1) + i * 86_400_000) / 1000),
+                open: close - 1,
+                high: close + 3,
+                low: close - 3,
+                close,
+                volume: 1000,
+            };
+        });
+        vi.spyOn(terminalData, 'fetchTerminalCandles').mockImplementation(async (symbol) => ({
+            resolvedSymbol: symbol,
+            bars: longBars,
+            fetchedAt: Date.now(),
+            fromCache: false,
+        }));
+
+        render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-mc-points', '0');
+
+        fireEvent.click(screen.getByTestId('mc-card-toggle'));
+        await waitFor(() => expect(screen.getByTestId('mc-quantiles-grid')).toBeInTheDocument());
+
+        fireEvent.click(screen.getByTestId('mc-chart-toggle'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-mc-points', '31');
+
+        // Switching timeframe clears overlay
+        fireEvent.click(screen.getByTestId('terminal-tf-1wk'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-timeframe', '1wk'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-mc-points', '0');
+
+        // Re-enable overlay and switch symbol -> cleanly cleared
+        fireEvent.click(screen.getByTestId('mc-chart-toggle'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-mc-points', '31');
+
+        fireEvent.click(screen.getByTestId('ticker-chip-NVDA'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-symbol', 'NVDA'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-mc-points', '0');
     });
 });

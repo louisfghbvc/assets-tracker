@@ -683,4 +683,70 @@ describe('TerminalChart', () => {
 
         expect(candleSeries.removePriceLine).toHaveBeenCalledTimes(9);
     });
+
+    it('renders Monte Carlo GBM fan overlay (3 future line series + shaded SVG bands) and cleans up when cleared', () => {
+        const mcOverlay = {
+            horizonDays: 10,
+            fanPath: Array.from({ length: 11 }, (_, day) => ({
+                day,
+                p10: 110 - day * 1.2,
+                p25: 110 - day * 0.5,
+                p50: 110 + day * 0.2,
+                p75: 110 + day * 0.9,
+                p90: 110 + day * 1.8,
+            })),
+        };
+
+        const { rerender } = render(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                monteCarloOverlay={mcOverlay}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="zh"
+            />,
+        );
+
+        const mcSeriesCount = chartMocks.createdSeries.filter(
+            (s) => s.type === 'LineSeries' && (s.opts as { lastValueVisible?: boolean })?.lastValueVisible === true,
+        ).length;
+        expect(mcSeriesCount).toBe(3);
+        expect(chartMocks.timeScale.setVisibleLogicalRange).toHaveBeenLastCalledWith({
+            from: SAMPLE_BARS.length - 36,
+            to: SAMPLE_BARS.length - 1 + 11 + 2,
+        });
+        expect(screen.getByTestId('mc-fan-outer')).toBeInTheDocument();
+        expect(screen.getByTestId('mc-fan-core')).toBeInTheDocument();
+        expect(screen.getByTestId('mc-fan-median')).toBeInTheDocument();
+
+        const removeCountBefore = chartMocks.chart.removeSeries.mock.calls.length;
+        rerender(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                monteCarloOverlay={null}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="zh"
+            />,
+        );
+
+        expect(chartMocks.chart.removeSeries.mock.calls.length).toBeGreaterThanOrEqual(removeCountBefore + 3);
+        expect(screen.queryByTestId('mc-fan-outer')).not.toBeInTheDocument();
+    });
 });

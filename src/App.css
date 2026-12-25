@@ -10489,6 +10489,279 @@ input:focus,
   color: #b91c1c;
 }
 
+/* ==========================================================================
+   Terminal Monte Carlo (GBM) Forecast Card (Issue #12)
+   ========================================================================== */
+
+.mc-actions-row {
+  flex-wrap: wrap;
+}
+
+.mc-meta-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.fib-status-badge.active.mc-active-badge,
+.mc-chart-btn.active {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.mc-params-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-param-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 339px) {
+  .mc-param-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mc-param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mc-param-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.mc-pill-group {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+}
+
+.mc-pill-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 4px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: none;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-pill-btn:hover,
+.mc-pill-btn:active {
+  background: var(--pill-bg);
+  color: var(--text-main);
+  box-shadow: none;
+  transform: none;
+  filter: none;
+}
+
+.mc-pill-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: var(--text-main);
+}
+
+.mc-pill-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.mc-quantiles-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-quantile-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.03));
+  min-width: 0;
+}
+
+.mc-quantile-tile.is-median {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.mc-q-label {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.mc-q-price {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.mc-q-pct {
+  font-size: 0.63rem;
+  font-weight: 700;
+  border: none !important;
+  background: transparent !important;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.mc-hist-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.03));
+}
+
+.mc-hist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.mc-hist-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.63rem;
+}
+
+.mc-hist-legend em {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mc-leg-now::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  border-top: 1.5px dashed var(--text-muted);
+}
+
+.mc-leg-med::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  border-top: 2px solid #38bdf8;
+}
+
+.mc-hist-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.mc-hist-bar.zone-tail {
+  fill: rgba(148, 163, 184, 0.32);
+}
+
+.mc-hist-bar.zone-outer {
+  fill: rgba(56, 189, 248, 0.42);
+}
+
+.mc-hist-bar.zone-core {
+  fill: rgba(56, 189, 248, 0.8);
+}
+
+.mc-hist-median-line {
+  stroke: #38bdf8;
+}
+
+.mc-hist-median-text {
+  fill: #38bdf8;
+}
+
+.mc-disclaimer-box {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-sub);
+  font-size: 0.66rem;
+  line-height: 1.35;
+}
+
+:root[data-theme="light"] .fib-status-badge.active.mc-active-badge,
+:root[data-theme="light"] .mc-chart-btn.active {
+  color: #1d4ed8;
+  border-color: rgba(29, 78, 216, 0.42);
+  background: rgba(37, 99, 235, 0.12);
+}
+
+:root[data-theme="light"] .mc-pill-btn.active {
+  background: rgba(37, 99, 235, 0.16);
+  color: #1e3a8a;
+}
+
+:root[data-theme="light"] .mc-quantile-tile.is-median {
+  border-color: rgba(37, 99, 235, 0.42);
+  background: rgba(37, 99, 235, 0.09);
+}
+
+:root[data-theme="light"] .mc-hist-bar.zone-outer {
+  fill: rgba(37, 99, 235, 0.34);
+}
+
+:root[data-theme="light"] .mc-hist-bar.zone-core {
+  fill: rgba(37, 99, 235, 0.72);
+}
+
+:root[data-theme="light"] .mc-leg-med::before {
+  border-top-color: #1d4ed8;
+}
+
+:root[data-theme="light"] .mc-hist-median-line {
+  stroke: #1d4ed8;
+}
+
+:root[data-theme="light"] .mc-hist-median-text {
+  fill: #1d4ed8;
+}
+
+:root[data-theme="light"] .mc-disclaimer-box {
+  border-color: rgba(180, 83, 9, 0.28);
+  background: rgba(245, 158, 11, 0.1);
+}
+
 
 
 

@@ -47,6 +47,18 @@ export interface TerminalFibPriceLine {
     color: string;
 }
 
+export interface TerminalMonteCarloOverlay {
+    horizonDays: number;
+    fanPath: Array<{
+        day: number;
+        p10: number;
+        p25: number;
+        p50: number;
+        p75: number;
+        p90: number;
+    }>;
+}
+
 export interface TerminalChartProps {
     symbol: string;
     bars: TerminalCandle[];
@@ -62,6 +74,7 @@ export interface TerminalChartProps {
     isHolding: boolean;
     liveTickPrice?: number | null;
     fibonacciLines?: TerminalFibPriceLine[];
+    monteCarloOverlay?: TerminalMonteCarloOverlay | null;
     appTheme?: 'dark' | 'light';
     onToggleOverlay: (key: keyof TerminalOverlayFlags) => void;
     onToggleCostLine: () => void;
@@ -257,6 +270,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     isHolding,
     liveTickPrice = null,
     fibonacciLines,
+    monteCarloOverlay = null,
     appTheme = 'dark',
     onToggleOverlay,
     onToggleCostLine,
@@ -275,6 +289,8 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     const subSeriesRef = useRef<ISeriesApi<SeriesType>[]>([]);
     const costLineRef = useRef<IPriceLine | null>(null);
     const fibLinesRef = useRef<IPriceLine[]>([]);
+    const mcSeriesRef = useRef<ISeriesApi<'Line'>[]>([]);
+    const hadMcOverlayRef = useRef<boolean>(false);
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const lastMarkerSigRef = useRef<string>('');
     const lastSeriesIdentityRef = useRef<string>('');
@@ -476,6 +492,8 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         seriesRef.current = series;
         costLineRef.current = null;
         fibLinesRef.current = [];
+        mcSeriesRef.current = [];
+        hadMcOverlayRef.current = false;
         overlaySeriesRef.current.clear();
         subSeriesRef.current = [];
         lastMarkerSigRef.current = '';
@@ -578,6 +596,8 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             markersPluginRef.current = null;
             costLineRef.current = null;
             fibLinesRef.current = [];
+            mcSeriesRef.current = [];
+            hadMcOverlayRef.current = false;
             chart.remove();
             if (chartRef.current === chart) chartRef.current = null;
             if (seriesRef.current === series) seriesRef.current = null;
@@ -773,6 +793,200 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         return clearFibLines;
     }, [hasBars, fibonacciLines, locale, isIntraday]);
 
+    const mcProjectedSteps = useMemo(() => {
+        if (!monteCarloOverlay || monteCarloOverlay.fanPath.length < 2 || bars.length === 0) {
+            return [];
+        }
+        const { horizonDays, fanPath } = monteCarloOverlay;
+        const lastBar = bars[bars.length - 1];
+        const isCrypto = inferTerminalMarket(symbol) === 'Crypto';
+
+        const steps: Array<{
+            time: Time;
+            p10: number;
+            p25: number;
+            p50: number;
+            p75: number;
+            p90: number;
+        }> = [{
+            time: lastBar.chartTime as Time,
+            p10: fanPath[0].p10,
+            p25: fanPath[0].p25,
+            p50: fanPath[0].p50,
+            p75: fanPath[0].p75,
+            p90: fanPath[0].p90,
+        }];
+
+        if (isIntraday && typeof lastBar.chartTime === 'number') {
+            const stepSec = timeframe === '5m' ? 300 : timeframe === '15m' ? 900 : timeframe === '30m' ? 1800 : 3600;
+            const totalSteps = Math.min(24, Math.max(10, Math.round(horizonDays / 3)));
+            for (let k = 1; k <= totalSteps; k++) {
+                const srcIdx = Math.min(fanPath.length - 1, Math.round((k / totalSteps) * (fanPath.length - 1)));
+                const pt = fanPath[srcIdx];
+                steps.push({
+                    time: (lastBar.chartTime + k * stepSec) as Time,
+                    p10: pt.p10,
+                    p25: pt.p25,
+                    p50: pt.p50,
+                    p75: pt.p75,
+                    p90: pt.p90,
+                });
+            }
+            return steps;
+        }
+
+        const baseDateStr = String(lastBar.time || lastBar.chartTime).slice(0, 10);
+        const parsedMs = Date.parse(`${baseDateStr}T00:00:00Z`);
+        if (!Number.isFinite(parsedMs)) return [];
+        const cursor = new Date(parsedMs);
+
+        if (timeframe === '1wk') {
+            const totalSteps = Math.max(2, Math.round(horizonDays / 5));
+            for (let k = 1; k <= totalSteps; k++) {
+                cursor.setUTCDate(cursor.getUTCDate() + 7);
+                const srcIdx = Math.min(fanPath.length - 1, Math.round((k / totalSteps) * (fanPath.length - 1)));
+                const pt = fanPath[srcIdx];
+                steps.push({
+                    time: cursor.toISOString().slice(0, 10) as Time,
+                    p10: pt.p10,
+                    p25: pt.p25,
+                    p50: pt.p50,
+                    p75: pt.p75,
+                    p90: pt.p90,
+                });
+            }
+            return steps;
+        }
+
+        if (timeframe === '1mo') {
+            const totalSteps = Math.max(1, Math.round(horizonDays / 21));
+            const baseDay = Math.min(cursor.getUTCDate(), 28);
+            for (let k = 1; k <= totalSteps; k++) {
+                cursor.setUTCDate(1);
+                cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+                cursor.setUTCDate(baseDay);
+                const srcIdx = Math.min(fanPath.length - 1, Math.round((k / totalSteps) * (fanPath.length - 1)));
+                const pt = fanPath[srcIdx];
+                steps.push({
+                    time: cursor.toISOString().slice(0, 10) as Time,
+                    p10: pt.p10,
+                    p25: pt.p25,
+                    p50: pt.p50,
+                    p75: pt.p75,
+                    p90: pt.p90,
+                });
+            }
+            return steps;
+        }
+
+        const totalSteps = fanPath.length - 1;
+        for (let k = 1; k <= totalSteps; k++) {
+            cursor.setUTCDate(cursor.getUTCDate() + 1);
+            if (!isCrypto) {
+                while (cursor.getUTCDay() === 0 || cursor.getUTCDay() === 6) {
+                    cursor.setUTCDate(cursor.getUTCDate() + 1);
+                }
+            }
+            const pt = fanPath[k];
+            steps.push({
+                time: cursor.toISOString().slice(0, 10) as Time,
+                p10: pt.p10,
+                p25: pt.p25,
+                p50: pt.p50,
+                p75: pt.p75,
+                p90: pt.p90,
+            });
+        }
+        return steps;
+    }, [bars, timeframe, symbol, monteCarloOverlay]);
+
+    // Manage Monte Carlo GBM forecast future line series & right-side time-axis expansion
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart) return;
+
+        const clearMcSeries = () => {
+            for (const s of mcSeriesRef.current) {
+                try {
+                    chart.removeSeries(s);
+                } catch {
+                    // Ignore already-removed series
+                }
+            }
+            mcSeriesRef.current = [];
+        };
+
+        clearMcSeries();
+
+        if (mcProjectedSteps.length >= 2) {
+            const isLight = appTheme === 'light';
+            const bandColor = isLight ? 'rgba(37, 99, 235, 0.58)' : 'rgba(56, 189, 248, 0.65)';
+            const medianColor = isLight ? '#1d4ed8' : '#38bdf8';
+
+            const p90Series = chart.addSeries(LineSeries, {
+                color: bandColor,
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                lastValueVisible: true,
+                priceLineVisible: false,
+                crosshairMarkerVisible: false,
+            }, 0);
+            p90Series.setData(mcProjectedSteps.map((s) => ({ time: s.time, value: s.p90 })));
+
+            const p50Series = chart.addSeries(LineSeries, {
+                color: medianColor,
+                lineWidth: 2,
+                lineStyle: LineStyle.Solid,
+                lastValueVisible: true,
+                priceLineVisible: false,
+                crosshairMarkerVisible: false,
+            }, 0);
+            p50Series.setData(mcProjectedSteps.map((s) => ({ time: s.time, value: s.p50 })));
+
+            const p10Series = chart.addSeries(LineSeries, {
+                color: bandColor,
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                lastValueVisible: true,
+                priceLineVisible: false,
+                crosshairMarkerVisible: false,
+            }, 0);
+            p10Series.setData(mcProjectedSteps.map((s) => ({ time: s.time, value: s.p10 })));
+
+            mcSeriesRef.current = [p90Series, p50Series, p10Series];
+            hadMcOverlayRef.current = true;
+
+            try {
+                chart.timeScale().setVisibleLogicalRange({
+                    from: Math.max(0, bars.length - 36),
+                    to: bars.length - 1 + mcProjectedSteps.length + 2,
+                });
+            } catch {
+                // Guard mock compatibility
+            }
+            const raf = typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame
+                : (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
+            raf(() => setOverlayTick((n) => n + 1));
+        } else if (hadMcOverlayRef.current) {
+            hadMcOverlayRef.current = false;
+            try {
+                if (bars.length > 0) {
+                    const defaultVisible = getDefaultVisibleCount();
+                    chart.timeScale().setVisibleLogicalRange({
+                        from: Math.max(0, bars.length - defaultVisible),
+                        to: bars.length + 2,
+                    });
+                }
+            } catch {
+                // Guard mock compatibility
+            }
+            setOverlayTick((n) => n + 1);
+        }
+
+        return clearMcSeries;
+    }, [bars.length, mcProjectedSteps, appTheme, locale, isIntraday]);
+
     // Sync main-pane indicator overlays (MA5/MA10/MA20/MA60, BB, VWAP)
     useEffect(() => {
         const chart = chartRef.current;
@@ -956,9 +1170,16 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         }
     }, [bars, indicators.activeSubPane, indicators.params, computed, colorScheme, isTwStock, locale, isIntraday]);
 
-    // Trigger SVG structure coordinate re-projection after data / toggle / scale changes
+    // Trigger SVG structure & Monte Carlo fan coordinate re-projection after data / toggle / scale changes
     useEffect(() => {
-        if (!indicators.overlays.liq && !indicators.overlays.srVp && !indicators.overlays.smv) return;
+        if (
+            !indicators.overlays.liq
+            && !indicators.overlays.srVp
+            && !indicators.overlays.smv
+            && mcProjectedSteps.length < 2
+        ) {
+            return;
+        }
         const raf = typeof requestAnimationFrame === 'function'
             ? requestAnimationFrame
             : (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
@@ -983,7 +1204,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                 clearTimeout(id);
             }
         };
-    }, [bars, scaleMode, colorScheme, indicators.overlays.liq, indicators.overlays.srVp, indicators.overlays.smv, liqData, vpSrData, smvData, locale, isIntraday]);
+    }, [bars, scaleMode, colorScheme, indicators.overlays.liq, indicators.overlays.srVp, indicators.overlays.smv, liqData, vpSrData, smvData, mcProjectedSteps, locale, isIntraday]);
 
     const activeIndex = hoveredTimeKey !== null
         ? (barIndexByKey.get(hoveredTimeKey) ?? bars.length - 1)
@@ -1352,9 +1573,10 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                 />
                 {(() => {
                     const hasStructure = indicators.overlays.liq || indicators.overlays.srVp || indicators.overlays.smv;
+                    const hasMcFan = mcProjectedSteps.length >= 2;
                     const chart = chartRef.current;
                     const series = seriesRef.current;
-                    if (!hasStructure || bars.length === 0 || !chart || !series) return null;
+                    if ((!hasStructure && !hasMcFan) || bars.length === 0 || !chart || !series) return null;
 
                     void overlayTick;
                     const ts = chart.timeScale();
@@ -1719,6 +1941,96 @@ export const TerminalChart: FC<TerminalChartProps> = ({
                                 </g>,
                             );
                         });
+                    }
+
+                    // 4. Monte Carlo GBM Forecast Fan (P10–P90 outer band, P25–P75 core band, P50 median)
+                    if (hasMcFan) {
+                        const baseIdx = bars.length - 1;
+                        const upperOuter: string[] = [];
+                        const lowerOuter: string[] = [];
+                        const upperCore: string[] = [];
+                        const lowerCore: string[] = [];
+                        const medianPts: string[] = [];
+                        let lastTip: { x: number; y90: number; y50: number; y10: number } | null = null;
+
+                        for (let k = 0; k < mcProjectedSteps.length; k++) {
+                            const x = toX(baseIdx + k);
+                            const st = mcProjectedSteps[k];
+                            const y90 = toY(st.p90);
+                            const y75 = toY(st.p75);
+                            const y50 = toY(st.p50);
+                            const y25 = toY(st.p25);
+                            const y10 = toY(st.p10);
+                            if (x === null || y90 === null || y75 === null || y50 === null || y25 === null || y10 === null) {
+                                continue;
+                            }
+                            upperOuter.push(`${x.toFixed(1)},${y90.toFixed(1)}`);
+                            lowerOuter.unshift(`${x.toFixed(1)},${y10.toFixed(1)}`);
+                            upperCore.push(`${x.toFixed(1)},${y75.toFixed(1)}`);
+                            lowerCore.unshift(`${x.toFixed(1)},${y25.toFixed(1)}`);
+                            medianPts.push(`${x.toFixed(1)},${y50.toFixed(1)}`);
+                            lastTip = { x, y90, y50, y10 };
+                        }
+
+                        if (upperOuter.length >= 2) {
+                            const isLight = appTheme === 'light';
+                            const outerFill = isLight ? 'rgba(37, 99, 235, 0.11)' : 'rgba(56, 189, 248, 0.13)';
+                            const coreFill = isLight ? 'rgba(37, 99, 235, 0.22)' : 'rgba(56, 189, 248, 0.24)';
+                            const medStroke = isLight ? '#1d4ed8' : '#38bdf8';
+
+                            svgNodes.push(
+                                <g key="mc-fan-group">
+                                    <polygon
+                                        data-testid="mc-fan-outer"
+                                        points={`${upperOuter.join(' ')} ${lowerOuter.join(' ')}`}
+                                        fill={outerFill}
+                                    />
+                                    <polygon
+                                        data-testid="mc-fan-core"
+                                        points={`${upperCore.join(' ')} ${lowerCore.join(' ')}`}
+                                        fill={coreFill}
+                                    />
+                                    <polyline
+                                        data-testid="mc-fan-median"
+                                        points={medianPts.join(' ')}
+                                        fill="none"
+                                        stroke={medStroke}
+                                        strokeWidth={1.8}
+                                    />
+                                    {lastTip && (
+                                        <>
+                                            <text
+                                                x={Math.min(plotW - 22, lastTip.x + 3)}
+                                                y={Math.max(10, Math.min(pane0H - 4, lastTip.y90 + 3))}
+                                                fill={medStroke}
+                                                fontSize={8.5}
+                                                fontWeight={700}
+                                            >
+                                                P90
+                                            </text>
+                                            <text
+                                                x={Math.min(plotW - 22, lastTip.x + 3)}
+                                                y={Math.max(10, Math.min(pane0H - 4, lastTip.y50 + 3))}
+                                                fill={medStroke}
+                                                fontSize={8.5}
+                                                fontWeight={800}
+                                            >
+                                                P50
+                                            </text>
+                                            <text
+                                                x={Math.min(plotW - 22, lastTip.x + 3)}
+                                                y={Math.max(10, Math.min(pane0H - 4, lastTip.y10 + 3))}
+                                                fill={medStroke}
+                                                fontSize={8.5}
+                                                fontWeight={700}
+                                            >
+                                                P10
+                                            </text>
+                                        </>
+                                    )}
+                                </g>,
+                            );
+                        }
                     }
 
                     return (
