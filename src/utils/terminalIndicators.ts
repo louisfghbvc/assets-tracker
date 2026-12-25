@@ -1,5 +1,6 @@
 // Derived from ricky5932TW/market-terminal (MIT License):
 // pure client-side technical indicator algorithms (MA, BB, VWAP, VMA, KDJ, MACD, RSI, BIAS, W%R).
+import { bbands, ema, rsi, sma, vwma } from 'ta-lib/js';
 import type { TerminalCandle } from '../services/terminalData';
 
 export type SubIndicatorType = 'vol' | 'kdj' | 'macd' | 'rsi' | 'bias' | 'wr';
@@ -237,56 +238,46 @@ export function saveIndicatorSettings(settings: TerminalIndicatorSettings): void
     }
 }
 
+type Series = (number | null)[];
+
+// TA-Lib computes over finite input only. Each finite run is computed on its
+// own, so a window that holds a non-finite value stays null, as before.
+function overFiniteRuns(
+    values: readonly number[],
+    outputs: number,
+    compute: (start: number, end: number) => { begIdx: number; values: ArrayLike<number>[] },
+): Series[] {
+    const out: Series[] = Array.from({ length: outputs }, () => new Array(values.length).fill(null));
+    let start = 0;
+    for (let i = 0; i <= values.length; i++) {
+        if (i < values.length && Number.isFinite(values[i])) continue;
+        if (i > start) {
+            const r = compute(start, i);
+            r.values.forEach((series, o) => {
+                for (let k = 0; k < series.length; k++) out[o][start + r.begIdx + k] = series[k];
+            });
+        }
+        start = i + 1;
+    }
+    return out;
+}
+
 export function calculateSMA(values: number[], period: number): (number | null)[] {
     if (!Array.isArray(values) || values.length === 0) return [];
     const p = Math.max(1, Math.floor(Number.isFinite(period) ? period : 1));
-    const result: (number | null)[] = new Array(values.length).fill(null);
-    if (values.length < p) return result;
-
-    for (let i = p - 1; i < values.length; i++) {
-        let sum = 0;
-        let valid = true;
-        for (let j = i - p + 1; j <= i; j++) {
-            const v = values[j];
-            if (!Number.isFinite(v)) {
-                valid = false;
-                break;
-            }
-            sum += v;
-        }
-        result[i] = valid ? sum / p : null;
-    }
-
-    return result;
+    return overFiniteRuns(values, 1, (start, end) => {
+        const r = sma(values.slice(start, end), { timePeriod: p });
+        return { begIdx: r.begIdx, values: [r.values] };
+    })[0];
 }
 
 export function calculateEMA(values: number[], period: number): (number | null)[] {
     if (!Array.isArray(values) || values.length === 0) return [];
     const p = Math.max(1, Math.floor(Number.isFinite(period) ? period : 1));
-    const result: (number | null)[] = new Array(values.length).fill(null);
-    if (values.length < p) return result;
-
-    let initSum = 0;
-    for (let i = 0; i < p; i++) {
-        if (!Number.isFinite(values[i])) return result;
-        initSum += values[i];
-    }
-
-    const k = 2 / (p + 1);
-    let ema = initSum / p;
-    result[p - 1] = ema;
-
-    for (let i = p; i < values.length; i++) {
-        const v = values[i];
-        if (!Number.isFinite(v)) {
-            result[i] = null;
-            continue;
-        }
-        ema = v * k + ema * (1 - k);
-        result[i] = Number.isFinite(ema) ? ema : null;
-    }
-
-    return result;
+    return overFiniteRuns(values, 1, (start, end) => {
+        const r = ema(values.slice(start, end), { timePeriod: p });
+        return { begIdx: r.begIdx, values: [r.values] };
+    })[0];
 }
 
 export function calculateBollingerBands(
@@ -300,57 +291,23 @@ export function calculateBollingerBands(
     const p = Math.max(2, Math.floor(Number.isFinite(period) ? period : 20));
     const mult = Number.isFinite(stdDev) && stdDev > 0 ? stdDev : 2;
     const closes = bars.map((b) => b.close);
-    const middle = calculateSMA(closes, p);
-    const upper: (number | null)[] = new Array(bars.length).fill(null);
-    const lower: (number | null)[] = new Array(bars.length).fill(null);
-
-    for (let i = p - 1; i < bars.length; i++) {
-        const mid = middle[i];
-        if (mid === null) continue;
-        let sqSum = 0;
-        let valid = true;
-        for (let j = i - p + 1; j <= i; j++) {
-            const diff = closes[j] - mid;
-            if (!Number.isFinite(diff)) {
-                valid = false;
-                break;
-            }
-            sqSum += diff * diff;
-        }
-        if (!valid) continue;
-        const sd = Math.sqrt(sqSum / p);
-        upper[i] = mid + mult * sd;
-        lower[i] = mid - mult * sd;
-    }
-
+    const [upper, middle, lower] = overFiniteRuns(closes, 3, (start, end) => {
+        const r = bbands(closes.slice(start, end), { timePeriod: p, nbDevUp: mult, nbDevDn: mult });
+        return { begIdx: r.begIdx, values: [r.outUpperBand, r.outMiddleBand, r.outLowerBand] };
+    });
     return { upper, middle, lower };
 }
 
 export function calculateRollingVWAP(bars: TerminalCandle[], period: number): (number | null)[] {
     if (!Array.isArray(bars) || bars.length === 0) return [];
-    const p = Math.max(1, Math.floor(Number.isFinite(period) ? period : 20));
-    const result: (number | null)[] = new Array(bars.length).fill(null);
-    if (bars.length < p) return result;
-
-    for (let i = p - 1; i < bars.length; i++) {
-        let tpVolSum = 0;
-        let volSum = 0;
-        let valid = true;
-        for (let j = i - p + 1; j <= i; j++) {
-            const bar = bars[j];
-            const tp = (bar.high + bar.low + bar.close) / 3;
-            const vol = Number.isFinite(bar.volume) && bar.volume > 0 ? bar.volume : 0;
-            if (!Number.isFinite(tp)) {
-                valid = false;
-                break;
-            }
-            tpVolSum += tp * vol;
-            volSum += vol;
-        }
-        result[i] = valid && volSum > 0 ? tpVolSum / volSum : null;
-    }
-
-    return result;
+    const p = Math.max(2, Math.floor(Number.isFinite(period) ? period : 20));
+    const typical = bars.map((bar) => (bar.high + bar.low + bar.close) / 3);
+    const volume = bars.map((bar) => (Number.isFinite(bar.volume) && bar.volume > 0 ? bar.volume : 0));
+    // A window with no volume has no weighted mean: TA-Lib returns NaN there.
+    return overFiniteRuns(typical, 1, (start, end) => {
+        const r = vwma(typical.slice(start, end), { volume: volume.slice(start, end) }, { timePeriod: p });
+        return { begIdx: r.begIdx, values: [r.values] };
+    })[0].map((value) => (value !== null && Number.isFinite(value) ? value : null));
 }
 
 export function calculateVolumeMA(
@@ -468,42 +425,12 @@ export function calculateMACD(
 export function calculateRSI(bars: TerminalCandle[], period: number): (number | null)[] {
     const len = Array.isArray(bars) ? bars.length : 0;
     if (len === 0) return [];
-
-    const p = Math.max(1, Math.floor(Number.isFinite(period) ? period : 14));
-    const result: (number | null)[] = new Array(len).fill(null);
-    if (len <= p) return result;
-
-    let gainSum = 0;
-    let lossSum = 0;
-    for (let i = 1; i <= p; i++) {
-        const diff = bars[i].close - bars[i - 1].close;
-        if (diff > 0) gainSum += diff;
-        else if (diff < 0) lossSum += Math.abs(diff);
-    }
-
-    let avgGain = gainSum / p;
-    let avgLoss = lossSum / p;
-
-    const toRsi = (g: number, l: number) => {
-        if (g === 0 && l === 0) return 50;
-        if (l === 0) return 100;
-        if (g === 0) return 0;
-        const rs = g / l;
-        return 100 - 100 / (1 + rs);
-    };
-
-    result[p] = toRsi(avgGain, avgLoss);
-
-    for (let i = p + 1; i < len; i++) {
-        const diff = bars[i].close - bars[i - 1].close;
-        const gain = diff > 0 ? diff : 0;
-        const loss = diff < 0 ? Math.abs(diff) : 0;
-        avgGain = (avgGain * (p - 1) + gain) / p;
-        avgLoss = (avgLoss * (p - 1) + loss) / p;
-        result[i] = toRsi(avgGain, avgLoss);
-    }
-
-    return result;
+    const p = Math.max(2, Math.floor(Number.isFinite(period) ? period : 14));
+    const closes = bars.map((b) => b.close);
+    return overFiniteRuns(closes, 1, (start, end) => {
+        const r = rsi(closes.slice(start, end), { timePeriod: p });
+        return { begIdx: r.begIdx, values: [r.values] };
+    })[0];
 }
 
 export function calculateBIAS(
