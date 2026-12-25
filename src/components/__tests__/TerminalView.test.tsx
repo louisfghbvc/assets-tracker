@@ -18,6 +18,7 @@ vi.mock('../TerminalChart', () => ({
         hideValues,
         indicators,
         liveTickPrice,
+        fibonacciLines,
         onToggleOverlay,
         onToggleCostLine,
     }: {
@@ -30,6 +31,7 @@ vi.mock('../TerminalChart', () => ({
         showCostLine: boolean;
         hideValues: boolean;
         liveTickPrice?: number | null;
+        fibonacciLines?: unknown[];
         indicators: {
             activeSubPane: string;
             params: { rsiPeriod: number; swingLen: number; smvZThreshold: number; smvZLen: number };
@@ -49,6 +51,7 @@ vi.mock('../TerminalChart', () => ({
             data-show-cost-line={String(showCostLine)}
             data-hide-values={String(hideValues)}
             data-live-tick-price={liveTickPrice ?? ''}
+            data-fib-lines={String(fibonacciLines?.length ?? 0)}
             data-sub-pane={indicators.activeSubPane}
             data-rsi-period={indicators.params.rsiPeriod}
             data-swing-len={indicators.params.swingLen}
@@ -718,5 +721,39 @@ describe('TerminalView', () => {
         // Switch back to Chart -> Chart stage restored seamlessly
         fireEvent.click(screen.getByTestId('terminal-view-tab-chart'));
         await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+    });
+
+    it('expands Fibonacci card, toggles 9 chart overlay lines, clears overlay on symbol switch, and restores saved target', async () => {
+        vi.spyOn(terminalData, 'fetchTerminalCandles').mockImplementation(async (symbol) => ({
+            resolvedSymbol: symbol,
+            bars: SAMPLE_BARS,
+            fetchedAt: Date.now(),
+            fromCache: false,
+        }));
+
+        render(<TerminalView holdings={HOLDINGS} language="zh" hideValues={false} />);
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toBeInTheDocument());
+
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-fib-lines', '0');
+
+        // Expand Fibonacci card and apply 1Y high (530 vs base low 495)
+        fireEvent.click(screen.getByTestId('fib-card-toggle'));
+        fireEvent.click(screen.getByTestId('fib-apply-1y-high'));
+        expect(screen.getByTestId('fib-levels-grid')).toBeInTheDocument();
+
+        // Draw 9 horizontal reference lines on chart
+        fireEvent.click(screen.getByTestId('fib-chart-toggle'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-fib-lines', '9');
+
+        // Switch symbol to NVDA -> lines cleanly removed
+        fireEvent.click(screen.getByTestId('ticker-chip-NVDA'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-symbol', 'NVDA'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-fib-lines', '0');
+
+        // Switch back to 2330.TW -> saved target price restored, chart overlay stays off until toggled
+        fireEvent.click(screen.getByTestId('ticker-chip-2330.TW'));
+        await waitFor(() => expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-symbol', '2330.TW'));
+        expect(screen.getByTestId('mock-terminal-chart')).toHaveAttribute('data-fib-lines', '0');
+        expect(screen.getByTestId('fib-target-input')).toHaveValue('530');
     });
 });

@@ -614,4 +614,73 @@ describe('TerminalChart', () => {
         );
         expect(screen.getByTestId('terminal-ohlcv-bar')).toHaveTextContent(hoveredBar.close.toFixed(2));
     });
+
+    it('creates 9 Fibonacci horizontal price lines and removes them cleanly when cleared', () => {
+        const fibLines = [
+            { ratio: 0, label: '0.0', price: 90, color: '#94a3b8' },
+            { ratio: 0.236, label: '0.236', price: 101.8, color: '#60a5fa' },
+            { ratio: 0.382, label: '0.382', price: 109.1, color: '#22d3ee' },
+            { ratio: 0.5, label: '0.5', price: 115, color: '#f59e0b' },
+            { ratio: 0.618, label: '0.618', price: 120.9, color: '#eab308' },
+            { ratio: 0.786, label: '0.786', price: 129.3, color: '#fb923c' },
+            { ratio: 1, label: '1.0', price: 140, color: '#22c55e' },
+            { ratio: 1.618, label: '1.618', price: 170.9, color: '#a78bfa' },
+            { ratio: 2.618, label: '2.618', price: 220.9, color: '#f472b6' },
+        ];
+
+        const { rerender } = render(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                fibonacciLines={fibLines}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="zh"
+            />,
+        );
+
+        const candleSeries = chartMocks.getCandlestickSeries() as {
+            createPriceLine: ReturnType<typeof vi.fn>;
+            removePriceLine: ReturnType<typeof vi.fn>;
+        };
+        expect(chartMocks.priceLines).toHaveLength(9);
+        expect(chartMocks.priceLines.map((l) => l.title)).toEqual([
+            'Fib 0.0',
+            'Fib 0.236',
+            'Fib 0.382',
+            'Fib 0.5',
+            'Fib 0.618',
+            'Fib 0.786',
+            'Fib 1.0',
+            'Fib 1.618',
+            'Fib 2.618',
+        ]);
+
+        rerender(
+            <TerminalChart
+                symbol="2330.TW"
+                bars={SAMPLE_BARS}
+                timeframe="1d"
+                scaleMode="normal"
+                colorScheme="tw"
+                isHolding={false}
+                showCostLine={false}
+                hideValues={false}
+                indicators={DEFAULT_INDICATOR_SETTINGS}
+                fibonacciLines={[]}
+                onToggleOverlay={vi.fn()}
+                onToggleCostLine={vi.fn()}
+                language="zh"
+            />,
+        );
+
+        expect(candleSeries.removePriceLine).toHaveBeenCalledTimes(9);
+    });
 });

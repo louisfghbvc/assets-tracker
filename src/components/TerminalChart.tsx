@@ -40,6 +40,13 @@ import {
     calculateVolumeProfileAndSR,
 } from '../utils/terminalStructure';
 
+export interface TerminalFibPriceLine {
+    ratio: number;
+    label: string;
+    price: number;
+    color: string;
+}
+
 export interface TerminalChartProps {
     symbol: string;
     bars: TerminalCandle[];
@@ -54,6 +61,7 @@ export interface TerminalChartProps {
     indicators: TerminalIndicatorSettings;
     isHolding: boolean;
     liveTickPrice?: number | null;
+    fibonacciLines?: TerminalFibPriceLine[];
     appTheme?: 'dark' | 'light';
     onToggleOverlay: (key: keyof TerminalOverlayFlags) => void;
     onToggleCostLine: () => void;
@@ -248,6 +256,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     indicators,
     isHolding,
     liveTickPrice = null,
+    fibonacciLines,
     appTheme = 'dark',
     onToggleOverlay,
     onToggleCostLine,
@@ -265,6 +274,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
     const overlaySeriesRef = useRef<Map<string, ISeriesApi<'Line'>>>(new Map());
     const subSeriesRef = useRef<ISeriesApi<SeriesType>[]>([]);
     const costLineRef = useRef<IPriceLine | null>(null);
+    const fibLinesRef = useRef<IPriceLine[]>([]);
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const lastMarkerSigRef = useRef<string>('');
     const lastSeriesIdentityRef = useRef<string>('');
@@ -465,6 +475,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
         });
         seriesRef.current = series;
         costLineRef.current = null;
+        fibLinesRef.current = [];
         overlaySeriesRef.current.clear();
         subSeriesRef.current = [];
         lastMarkerSigRef.current = '';
@@ -566,6 +577,7 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             subSeriesRef.current = [];
             markersPluginRef.current = null;
             costLineRef.current = null;
+            fibLinesRef.current = [];
             chart.remove();
             if (chartRef.current === chart) chartRef.current = null;
             if (seriesRef.current === series) seriesRef.current = null;
@@ -716,6 +728,50 @@ export const TerminalChart: FC<TerminalChartProps> = ({
             });
         }
     }, [hasBars, showCostLine, hideValues, avgCost, t.terminalCostLine, locale, isIntraday]);
+
+    // Manage Fibonacci entry-level horizontal reference price lines
+    useEffect(() => {
+        const series = seriesRef.current;
+        if (!series) return;
+
+        const clearFibLines = () => {
+            for (const line of fibLinesRef.current) {
+                try {
+                    series.removePriceLine(line);
+                } catch {
+                    // Ignore already-removed lines
+                }
+            }
+            fibLinesRef.current = [];
+        };
+
+        clearFibLines();
+
+        if (hasBars && fibonacciLines && fibonacciLines.length > 0) {
+            for (const item of fibonacciLines) {
+                if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price <= 0) {
+                    continue;
+                }
+                const isMajor = item.ratio === 0 || item.ratio === 0.5 || item.ratio === 0.618 || item.ratio === 1;
+                const isSolid = item.ratio === 0 || item.ratio === 1;
+                try {
+                    const line = series.createPriceLine({
+                        price: item.price,
+                        color: item.color,
+                        lineWidth: isMajor ? 2 : 1,
+                        lineStyle: isSolid ? LineStyle.Solid : LineStyle.Dashed,
+                        axisLabelVisible: true,
+                        title: `Fib ${item.label}`,
+                    });
+                    fibLinesRef.current.push(line);
+                } catch {
+                    // Guard against transient chart teardown or mock incompatibility
+                }
+            }
+        }
+
+        return clearFibLines;
+    }, [hasBars, fibonacciLines, locale, isIntraday]);
 
     // Sync main-pane indicator overlays (MA5/MA10/MA20/MA60, BB, VWAP)
     useEffect(() => {

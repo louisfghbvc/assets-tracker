@@ -10062,6 +10062,433 @@ input:focus,
   color: #b91c1c;
 }
 
+/* ==========================================================================
+   Terminal Scrollable Chart Stage & Collapsible Fibonacci Card (Issue #13)
+   ========================================================================== */
+
+.terminal-chart-scroll {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+}
+
+.terminal-chart-scroll > .terminal-chart-stage {
+  flex: 1 0 360px;
+  min-height: 360px;
+}
+
+@media (min-width: 768px) {
+  .terminal-chart-scroll > .terminal-chart-stage {
+    flex: 1 0 440px;
+    min-height: 440px;
+  }
+}
+
+.terminal-decision-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.fib-card {
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card, rgba(17, 20, 28, 0.85));
+  overflow: hidden;
+}
+
+.fib-card-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.fib-card-toggle:hover,
+.fib-card-toggle:active {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+  box-shadow: none;
+  transform: none;
+  filter: none;
+}
+
+.fib-card-toggle:focus:not(:focus-visible),
+.fib-action-btn:focus:not(:focus-visible),
+.fib-quick-chip:focus:not(:focus-visible),
+.fib-inline-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.fib-card-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fib-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.fib-card-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fib-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fib-status-badge {
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--pill-bg);
+  color: var(--text-sub);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.fib-status-badge.active {
+  border-color: rgba(234, 179, 8, 0.45);
+  background: rgba(234, 179, 8, 0.14);
+  color: #facc15;
+}
+
+.fib-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.fib-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+.fib-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--pill-bg);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  font-weight: 700;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.fib-action-btn:hover:not(:disabled),
+.fib-action-btn:active:not(:disabled) {
+  background: var(--pill-active-bg);
+  box-shadow: none;
+  transform: none;
+  filter: none;
+}
+
+.fib-action-btn.active {
+  border-color: rgba(234, 179, 8, 0.55);
+  background: rgba(234, 179, 8, 0.16);
+  color: #facc15;
+}
+
+.fib-action-btn.subtle {
+  color: var(--text-muted);
+}
+
+.fib-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.fib-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 339px) {
+  .fib-inputs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.fib-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fib-input-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 16px;
+}
+
+.fib-input-label-row label {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fib-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.fib-inline-btn:hover,
+.fib-inline-btn:active {
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  filter: none;
+  text-decoration: underline;
+}
+
+.fib-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+  color: var(--text-main);
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fib-input::placeholder {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.fib-input-hint {
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+.fib-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fib-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--primary-rgb), 0.34);
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--text-main);
+  font-size: 0.71rem;
+  font-weight: 700;
+  box-shadow: none;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.fib-quick-chip:hover,
+.fib-quick-chip:active {
+  background: rgba(var(--primary-rgb), 0.22);
+  box-shadow: none;
+  transform: none;
+  filter: none;
+}
+
+.fib-validation-msg {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+  color: var(--text-sub);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.fib-validation-msg.is-error {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+}
+
+.fib-levels-grid {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.fib-level-head {
+  display: grid;
+  grid-template-columns: 1.35fr 0.9fr 0.75fr;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface-hover, rgba(255, 255, 255, 0.03));
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.fib-level-row {
+  display: grid;
+  grid-template-columns: 1.35fr 0.9fr 0.75fr;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.77rem;
+}
+
+.fib-level-row:last-child {
+  border-bottom: none;
+}
+
+.fib-level-row.zone-golden {
+  background: rgba(234, 179, 8, 0.07);
+}
+
+.fib-level-row.is-nearest {
+  box-shadow: inset 3px 0 0 var(--primary);
+  background: rgba(var(--primary-rgb), 0.1);
+}
+
+.fib-level-head .num,
+.fib-level-row .num {
+  text-align: right;
+}
+
+.fib-level-ratio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-main);
+}
+
+.fib-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.fib-zone-tag {
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--pill-bg);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.fib-level-row.zone-golden .fib-zone-tag {
+  background: rgba(234, 179, 8, 0.16);
+  color: #facc15;
+}
+
+.fib-level-price {
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.fib-level-diff {
+  font-weight: 700;
+  font-size: 0.73rem;
+  border: none !important;
+  background: transparent !important;
+  padding: 0;
+}
+
+.fib-disclaimer {
+  margin: 0;
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+:root[data-theme="light"] .fib-card {
+  background: #fbf8f1;
+}
+
+:root[data-theme="light"] .fib-status-badge.active,
+:root[data-theme="light"] .fib-action-btn.active {
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.42);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+:root[data-theme="light"] .fib-level-row.zone-golden .fib-zone-tag {
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+:root[data-theme="light"] .fib-validation-msg.is-error {
+  color: #b91c1c;
+}
+
 
 
 

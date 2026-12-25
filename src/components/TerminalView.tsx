@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Eye, EyeOff, Moon, RefreshCw, Search, SlidersHorizontal, Star, Sun, X } from 'lucide-react';
 import type { MarketColorScheme } from './AnnualHeatmap';
 import { TerminalChart } from './TerminalChart';
+import { TerminalFibonacciCard } from './TerminalFibonacciCard';
 import { TerminalNewsPanel } from './TerminalNewsPanel';
 import { TerminalNewsReaderModal } from './TerminalNewsReaderModal';
 import { TerminalOverviewPanel } from './TerminalOverviewPanel';
@@ -62,6 +63,14 @@ import {
     type TerminalIndicatorSettings,
     type TerminalOverlayFlags,
 } from '../utils/terminalIndicators';
+import {
+    clearFibonacciConfig,
+    computeFibonacciGrid,
+    findFibonacciAnchor,
+    loadFibonacciConfig,
+    saveFibonacciConfig,
+    type SymbolFibonacciConfig,
+} from '../utils/terminalFibonacci';
 
 export interface TerminalHolding {
     symbol: string;
@@ -205,6 +214,13 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const [insightsNonce, setInsightsNonce] = useState<number>(0);
     const forceInsightsRefreshRef = useRef<boolean>(false);
     const currentSymbolKeyRef = useRef<string>(activeSymbol);
+    const [isFibExpanded, setIsFibExpanded] = useState<boolean>(false);
+    const [showFibOnChart, setShowFibOnChart] = useState<boolean>(false);
+    const [fibConfig, setFibConfig] = useState<SymbolFibonacciConfig>(() =>
+        loadFibonacciConfig(activeSymbol),
+    );
+    const [dailyFibBars, setDailyFibBars] = useState<{ symbol: string; bars: TerminalCandle[] } | null>(null);
+    const [dailyFibLoading, setDailyFibLoading] = useState<boolean>(false);
 
     const updatePrefs = (patch: Partial<TerminalPreferences>) => {
         setPrefs((prev) => {
@@ -242,6 +258,9 @@ export const TerminalView: FC<TerminalViewProps> = ({
         const nextSym = toChartQuerySymbol(rawSymbol);
         if (!nextSym) return;
         setActiveSymbol(nextSym);
+        setShowFibOnChart(false);
+        setDailyFibBars(null);
+        setFibConfig(loadFibonacciConfig(nextSym));
         updatePrefs({ lastSymbol: nextSym });
     };
 
@@ -632,6 +651,53 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const currentSymbolKey = resolvedSymbol || activeSymbol;
     currentSymbolKeyRef.current = currentSymbolKey;
 
+    // Load saved per-symbol Fibonacci config & clear chart overlay lines on symbol switch
+    useEffect(() => {
+        setFibConfig(loadFibonacciConfig(currentSymbolKey));
+        setShowFibOnChart(false);
+        setDailyFibBars(null);
+    }, [currentSymbolKey]);
+
+    // Lazily fetch 1D bars for Fibonacci anchor calculation when viewing non-daily timeframes
+    useEffect(() => {
+        if (prefs.timeframe === '1d') {
+            setDailyFibLoading(false);
+            return;
+        }
+        if (!isFibExpanded && !showFibOnChart) {
+            return;
+        }
+        if (dailyFibBars?.symbol === currentSymbolKey && dailyFibBars.bars.length > 0) {
+            return;
+        }
+        let cancelled = false;
+        setDailyFibLoading(true);
+        fetchTerminalCandles(currentSymbolKey, '1d')
+            .then((res) => {
+                if (cancelled) return;
+                setDailyFibBars({ symbol: res.resolvedSymbol || currentSymbolKey, bars: res.bars });
+                setDailyFibLoading(false);
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setDailyFibLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [prefs.timeframe, isFibExpanded, showFibOnChart, currentSymbolKey, dailyFibBars?.symbol, dailyFibBars?.bars.length]);
+
+    const handleUpdateFibConfig = (next: SymbolFibonacciConfig) => {
+        setFibConfig(next);
+        saveFibonacciConfig(currentSymbolKey, next);
+    };
+
+    const handleClearFibConfig = () => {
+        clearFibonacciConfig(currentSymbolKey);
+        setFibConfig({ targetPrice: null, customBaseLow: null });
+        setShowFibOnChart(false);
+    };
+
     const matchedHolding = useMemo(
         () => holdings.find((h) => symbolsMatch(h.symbol, currentSymbolKey) || symbolsMatch(h.symbol, activeSymbol)) ?? null,
         [holdings, currentSymbolKey, activeSymbol],
@@ -845,6 +911,18 @@ export const TerminalView: FC<TerminalViewProps> = ({
     const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
     const prevBar = bars.length > 1 ? bars[bars.length - 2] : null;
     const displayedRegularPrice = regularPriceOverride ?? (latestBar ? latestBar.close : null);
+    const effectiveDailyBars = prefs.timeframe === '1d'
+        ? bars
+        : (dailyFibBars?.symbol === currentSymbolKey || (dailyFibBars && symbolsMatch(dailyFibBars.symbol, currentSymbolKey)))
+            ? dailyFibBars.bars
+            : bars;
+    const fibAnchor = useMemo(() => findFibonacciAnchor(effectiveDailyBars), [effectiveDailyBars]);
+    const fibBaseLow = fibConfig.customBaseLow ?? fibAnchor?.baseLow ?? null;
+    const fibGrid = useMemo(
+        () => computeFibonacciGrid(fibBaseLow, fibConfig.targetPrice, displayedRegularPrice),
+        [fibBaseLow, fibConfig.targetPrice, displayedRegularPrice],
+    );
+    const activeFibChartLines = showFibOnChart && fibGrid.valid ? fibGrid.levels : [];
     const computedQuoteDiff = displayedRegularPrice !== null && latestBar
         ? prevBar
             ? displayedRegularPrice - prevBar.close
@@ -1153,66 +1231,90 @@ export const TerminalView: FC<TerminalViewProps> = ({
                         ))}
                     </div>
 
-                    {/* Main Dual-Pane Chart Stage */}
-                    <div className="terminal-chart-stage">
-                        {loading && (
-                            <div className="terminal-chart-state" role="status">
-                                <div className="spinner" />
-                                <span>{t.terminalLoading}</span>
-                            </div>
-                        )}
+                    <div className="terminal-chart-scroll">
+                        {/* Main Dual-Pane Chart Stage */}
+                        <div className="terminal-chart-stage">
+                            {loading && (
+                                <div className="terminal-chart-state" role="status">
+                                    <div className="spinner" />
+                                    <span>{t.terminalLoading}</span>
+                                </div>
+                            )}
 
-                        {!loading && error && (
-                            <div className="terminal-chart-state error" role="alert">
-                                <p>{error}</p>
+                            {!loading && error && (
+                                <div className="terminal-chart-state error" role="alert">
+                                    <p>{error}</p>
+                                    <button
+                                        type="button"
+                                        className="terminal-retry-btn"
+                                        data-testid="terminal-retry-btn"
+                                        onClick={handleRefreshOrRetry}
+                                    >
+                                        {t.terminalRetry}
+                                    </button>
+                                </div>
+                            )}
+
+                            {!loading && !error && bars.length > 0 && (
+                                <TerminalChart
+                                    symbol={currentSymbolKey}
+                                    bars={bars}
+                                    events={events}
+                                    timeframe={prefs.timeframe}
+                                    scaleMode={prefs.scaleMode}
+                                    colorScheme={colorScheme}
+                                    avgCost={matchedHolding?.cost ?? null}
+                                    showCostLine={prefs.showCostLine}
+                                    hideValues={hideValues}
+                                    language={language}
+                                    indicators={indicators}
+                                    isHolding={matchedHolding !== null}
+                                    liveTickPrice={liveTickPrice}
+                                    fibonacciLines={activeFibChartLines}
+                                    appTheme={appTheme}
+                                    onToggleOverlay={toggleOverlay}
+                                    onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
+                                />
+                            )}
+                        </div>
+
+                        {/* Bottom Synchronized Sub-Chart Switcher */}
+                        <nav className="terminal-sub-bar" data-testid="terminal-sub-bar" aria-label="Sub-chart indicator selector">
+                            {SUB_INDICATORS.map((sub) => (
                                 <button
+                                    key={sub}
                                     type="button"
-                                    className="terminal-retry-btn"
-                                    data-testid="terminal-retry-btn"
-                                    onClick={handleRefreshOrRetry}
+                                    data-testid={`terminal-sub-${sub}`}
+                                    aria-pressed={indicators.activeSubPane === sub}
+                                    className={`terminal-sub-tab${indicators.activeSubPane === sub ? ' active' : ''}`}
+                                    onClick={() => selectSubPane(sub)}
                                 >
-                                    {t.terminalRetry}
+                                    {subLabels[sub]}
                                 </button>
-                            </div>
-                        )}
+                            ))}
+                        </nav>
 
-                        {!loading && !error && bars.length > 0 && (
-                            <TerminalChart
+                        {/* Collapsible Decision Cards */}
+                        <div className="terminal-decision-stack">
+                            <TerminalFibonacciCard
                                 symbol={currentSymbolKey}
-                                bars={bars}
-                                events={events}
-                                timeframe={prefs.timeframe}
-                                scaleMode={prefs.scaleMode}
+                                anchor={fibAnchor}
+                                loadingAnchor={dailyFibLoading}
+                                currentPrice={displayedRegularPrice}
+                                analystTargetMean={overviewData?.symbol === currentSymbolKey ? overviewData.analystRating?.targetMean ?? null : null}
                                 colorScheme={colorScheme}
-                                avgCost={matchedHolding?.cost ?? null}
-                                showCostLine={prefs.showCostLine}
-                                hideValues={hideValues}
                                 language={language}
-                                indicators={indicators}
-                                isHolding={matchedHolding !== null}
-                                liveTickPrice={liveTickPrice}
-                                appTheme={appTheme}
-                                onToggleOverlay={toggleOverlay}
-                                onToggleCostLine={() => updatePrefs({ showCostLine: !prefs.showCostLine })}
+                                expanded={isFibExpanded}
+                                onToggleExpanded={() => setIsFibExpanded((prev) => !prev)}
+                                config={fibConfig}
+                                onChangeConfig={handleUpdateFibConfig}
+                                onClearConfig={handleClearFibConfig}
+                                showOnChart={showFibOnChart}
+                                onToggleShowOnChart={() => setShowFibOnChart((prev) => !prev)}
+                                grid={fibGrid}
                             />
-                        )}
+                        </div>
                     </div>
-
-                    {/* Bottom Synchronized Sub-Chart Switcher */}
-                    <nav className="terminal-sub-bar" data-testid="terminal-sub-bar" aria-label="Sub-chart indicator selector">
-                        {SUB_INDICATORS.map((sub) => (
-                            <button
-                                key={sub}
-                                type="button"
-                                data-testid={`terminal-sub-${sub}`}
-                                aria-pressed={indicators.activeSubPane === sub}
-                                className={`terminal-sub-tab${indicators.activeSubPane === sub ? ' active' : ''}`}
-                                onClick={() => selectSubPane(sub)}
-                            >
-                                {subLabels[sub]}
-                            </button>
-                        ))}
-                    </nav>
                 </>
             )}
 
